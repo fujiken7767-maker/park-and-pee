@@ -55,12 +55,17 @@ See [SKILL.md](SKILL.md) for the skill packaging and platform notes (MCP host / 
 
 The mobile web app offers five one-tap choices — toilet / toilet with easy parking / on-street space / parking lot / convenience store — in six languages, and explains what kind of toilet it is (convenience store, gas station, public toilet…) and how far the nearest parking is from it.
 
+- **Hybrid freshness (optional):** when a Google Places API key is configured on the gateway, convenience-store results and venue names come from Google Places (fresher brand/branch data) within a hard monthly quota cap; past the cap — or with no key — everything falls back to OpenStreetMap automatically. Live parking always stays on TDX. Google data is never copied into OpenStreetMap.
+- **Report wrong data:** every result card has a red 「回報錯誤」(report error) button. Reports go to a persistent queue: closed/private places get flagged, repeated reports auto-hide the listing, and verified fixes are applied as an overlay — and contributed back to OpenStreetMap from the on-site report.
+
 ## Roadmap
 
 - [x] Taiwan prototype: toilet + parking ranking, convenience stores, MCP server
 - [x] TDX live parking: lots + on-street space numbers/fares
 - [x] Mobile web page: one-tap geolocation, five choices, six languages (中文 / English / Bahasa Indonesia / Tiếng Việt / ไทย / Filipino)
 - [x] AI entry page + public JSON API (`/api/nearby`, OpenAPI, llms.txt)
+- [x] Report-error button on every card + correction overlay queue
+- [x] Google Places hybrid freshness with hard monthly quota cap, OSM fallback
 - [ ] MOENV official toilet layer
 - [ ] Geocoder (replace the small built-in place list)
 - [ ] Global mode: same ranking anywhere OpenStreetMap has data

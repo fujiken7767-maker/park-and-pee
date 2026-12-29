@@ -11,7 +11,7 @@ Usage:
 import argparse, json, math, sys, urllib.parse, urllib.request
 
 KINDS = {
-    "toilet": ('nwr["amenity"="toilets"]', "廁所"),
+    "toilet": ('nwr["amenity"="toilets"]', "公廁"),
     "parking_space": ('nwr["amenity"="parking_space"]', "停車位"),
     "parking": ('nwr["amenity"="parking"]', "停車場"),
     "convenience": ('nwr["shop"="convenience"]', "超商"),
@@ -26,9 +26,49 @@ def haversine(a, b, c, d):
     x = math.sin(p(c-a)/2)**2 + math.cos(p(a))*math.cos(p(c))*math.sin(p(d-b)/2)**2
     return 2*r*math.asin(math.sqrt(x))
 
+# 只列公廁（2026-12-29 Ken哥明令）：學校/福利社/私人專用廁所不列入，
+# 學校廁所未必開放。與 server/main.py 同規則。
+_RESTRICTED_ACCESS = {"private", "no", "permit", "members", "employees",
+                      "staff", "students", "residents", "military"}
+_RESTRICTED_WORDS = ("福利社", "學校", "國民小學", "國民中學", "國小", "國中",
+                     "高中", "高職", "中學", "小學", "大學", "學院", "幼稚園",
+                     "幼兒園", "托兒所", "補習班", "校內", "校園", "員工專用",
+                     "職員專用", "教職員", "學生專用", "內部專用",
+                     "school", "university", "kindergarten", "staff only")
+_PUBLIC_WORDS = ("公廁", "公共廁所", "公園", "車站", "捷運", "市場",
+                 "派出所", "警察局", "加油站", "圖書館", "public toilet")
+def _is_public_toilet(t, restricted_pts, lat, lon):
+    access = str(t.get("access") or "").strip().lower()
+    if access in _RESTRICTED_ACCESS or "private" in access:
+        return False
+    name = t.get("name") or ""
+    probe = " ".join(str(t.get(k) or "") for k in
+                     ("name", "operator", "brand", "description")).lower()
+    explicit_public = any(w in name.lower() for w in _PUBLIC_WORDS)
+    if any(w in probe for w in _RESTRICTED_WORDS):
+        hard = ("福利社", "員工專用", "職員專用", "教職員", "學生專用",
+                "內部專用", "校內", "staff only")
+        if not explicit_public or any(w in probe for w in hard):
+            return False
+    for rlat, rlon, rname in restricted_pts:
+        d = haversine(lat, lon, rlat, rlon)
+        if "福利社" in rname and d <= 120:
+            return False
+        if d <= 90 and not explicit_public:
+            return False   # 緊貼校園場所：校內廁所，未必對外開放
+    return True
+
 def nearby(lat, lon, kind="toilet", radius=1500, limit=5):
     sel, label = KINDS[kind]
-    if kind == "parking_space":
+    if kind == "toilet":
+        # 廁所＋校園/福利社場所合併查，只為排除校內廁所（只列公廁）
+        q = ('[out:json][timeout:25];('
+             f'{sel}(around:{radius},{lat},{lon});'
+             f'nwr["amenity"~"^(school|university|college|kindergarten|language_school)$"](around:{radius},{lat},{lon});'
+             f'nwr["building"~"^(school|university|college|kindergarten)$"](around:{radius},{lat},{lon});'
+             f'nwr["shop"="convenience"]["name"~"福利社"](around:{radius},{lat},{lon});'
+             ');out center 400;')
+    elif kind == "parking_space":
         sels = ['nwr["amenity"="parking_space"]',
                 'nwr["amenity"="parking"]["parking"~"^(street_side|lane|on_street|street)$"]']
         q = ('[out:json][timeout:25];('
@@ -40,16 +80,44 @@ def nearby(lat, lon, kind="toilet", radius=1500, limit=5):
     req = urllib.request.Request("https://overpass-api.de/api/interpreter", data=data,
                                  headers={"User-Agent": "tw-nearby-prototype/0.1"})
     els = json.load(urllib.request.urlopen(req, timeout=30)).get("elements", [])
+    restricted_pts = []
+    if kind == "toilet":
+        kept = []
+        for e in els:
+            t = e.get("tags", {})
+            elat = e.get("lat") or (e.get("center") or {}).get("lat")
+            elon = e.get("lon") or (e.get("center") or {}).get("lon")
+            if t.get("amenity") == "toilets":
+                kept.append(e)
+            elif elat:
+                restricted_pts.append((elat, elon, t.get("name") or ""))
+        els = kept
     out = []
     for e in els:
         t = e.get("tags", {})
         if kind == "parking" and t.get("parking") in {"street_side","lane","on_street","street"}:
             continue
         elat,elon=(e.get("lat") or e["center"]["lat"], e.get("lon") or e["center"]["lon"])
+        if kind == "toilet" and not _is_public_toilet(t, restricted_pts, elat, elon):
+            continue  # 只列公廁：學校/福利社/私人專用不列入
         dist = haversine(lat, lon, elat, elon)
+        name = t.get("name") or t.get("brand") or label
+        extra = {"public_toilet": True,
+                 # 需消費註明：access=customers 照列但明講需消費
+                 "requires_purchase": str(t.get("access") or "").lower() == "customers"} \
+                if kind == "toilet" else {}
+        if kind == "convenience":
+            # 品牌＋分店名（OSM name 常只有品牌，分店在 branch；沒有就用地址）
+            brand = t.get("brand:zh") or t.get("brand") or name
+            branch = (t.get("branch") or "").strip()
+            addr = (t.get("addr:full") or "").lstrip("0123456789")
+            if not addr and t.get("addr:street"):
+                addr = t["addr:street"] + ((t["addr:housenumber"] + "號") if t.get("addr:housenumber") else "")
+            name = f"{brand} {branch}" if branch else (f"{brand}（{addr}）" if addr else f"{brand}（分店名未建檔）")
+            extra = {"brand": brand, "branch": branch or None, "address": addr or None}
         out.append({
             "kind": kind, "label": label,
-            "name": t.get("name") or t.get("brand") or label,
+            "name": name, **extra,
             "distance_m": round(dist), "lat": elat, "lon": elon,
             "wheelchair": t.get("wheelchair"), "fee": t.get("fee"),
             "opening_hours": t.get("opening_hours"),
