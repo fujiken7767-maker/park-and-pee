@@ -6,6 +6,9 @@ Ask your AI one sentence — *"Where's a toilet near me with easy parking?"* —
 
 Taiwan first, global next. Free and open source.
 
+**Live demo:** https://park-pee-tdx-dm6lkz44oa-el.a.run.app/  
+**Ask your AI:** https://park-pee-tdx-dm6lkz44oa-el.a.run.app/ai
+
 ## Why
 
 Finding a toilet is only half the problem. If you can't park, you still can't go. Park & Pee combines toilets with parking lots within 300 m and ranks results:
@@ -47,18 +50,19 @@ See [SKILL.md](SKILL.md) for the skill packaging and platform notes (MCP host / 
 ## Data sources
 
 - **Now:** [OpenStreetMap](https://www.openstreetmap.org/) via Overpass API — © OpenStreetMap contributors, [ODbL](https://opendatacommons.org/licenses/odbl/). Community-mapped locations, not live availability.
-- **Next (Taiwan official layers):**
-  - Ministry of Environment public-toilet registry (FAC_P_07 / FAC_P_17) — names, ratings, diaper tables, accessibility.
-  - MOTC TDX Parking API — live remaining spaces, refreshed every 1–5 minutes.
+- **Taiwan official parking:** MOTC TDX Parking API — off-street lots with live remaining spaces, public/private type and fares; on-street spaces with space number, road/segment, timed vs flat fare, charge hours and segment availability. Refreshed every 1–5 minutes; always check on site.
+- **Next:** Ministry of Environment public-toilet registry (FAC_P_07 / FAC_P_17) — names, ratings, diaper tables, accessibility.
 
-> ⚠️ Parking results are lot locations, not live space counts, until the TDX layer lands. Always check on site.
+The mobile web app offers five one-tap choices — toilet / toilet with easy parking / on-street space / parking lot / convenience store — in six languages, and explains what kind of toilet it is (convenience store, gas station, public toilet…) and how far the nearest parking is from it.
 
 ## Roadmap
 
 - [x] Taiwan prototype: toilet + parking ranking, convenience stores, MCP server
-- [ ] Official Taiwan layers (MOENV toilets + TDX live parking)
+- [x] TDX live parking: lots + on-street space numbers/fares
+- [x] Mobile web page: one-tap geolocation, five choices, six languages (中文 / English / Bahasa Indonesia / Tiếng Việt / ไทย / Filipino)
+- [x] AI entry page + public JSON API (`/api/nearby`, OpenAPI, llms.txt)
+- [ ] MOENV official toilet layer
 - [ ] Geocoder (replace the small built-in place list)
-- [ ] Mobile web page: one-tap geolocation, multilingual (中文 / English / Bahasa Indonesia / Tiếng Việt / ไทย / Filipino)
 - [ ] Global mode: same ranking anywhere OpenStreetMap has data
 
 ## 繁體中文
@@ -73,7 +77,7 @@ python3 tw_nearby.py --lat 22.6110 --lon 120.3005 --kind parking
 python3 tw_nearby.py --mcp                          # MCP server，tool: tw_nearby
 ```
 
-資料來源：OpenStreetMap（ODbL，須標示 © OpenStreetMap contributors）；下一步接環境部公廁建檔與交通部 TDX 即時停車空位。停車目前為停車場位置資料、非即時空位，現場為準。
+資料來源：OpenStreetMap（ODbL，須標示 © OpenStreetMap contributors）＋交通部 TDX 平臺即時停車（停車場剩餘車位、公有/私人、費率；路邊格位編號、計時/計次、收費時段）。即時資料延遲 1–5 分鐘，現場為準。手機版五選項：廁所／好停車的廁所／停車位／停車場／超商，六語介面。
 
 ## License
 
