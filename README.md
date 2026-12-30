@@ -8,7 +8,8 @@ Taiwan first, now global. Free and open source.
 
 **Taiwan:** https://park-pee-tdx-dm6lkz44oa-el.a.run.app/  
 **Ask your AI:** https://park-pee-tdx-dm6lkz44oa-el.a.run.app/ai  
-**Global (English):** https://global.amrie.tw/en
+**Global (English by default):** https://global.amrie.tw/  
+**Global （繁體中文）:** https://global.amrie.tw/zh
 
 ## Global edition
 
@@ -16,7 +17,7 @@ The global web app (`global/app.py`, Python standard library only) covers cities
 
 - **Live parking vacancy:** Hong Kong (data.gov.hk), Macau (DSAT), Singapore (data.gov.sg HDB + LTA DataMall), Los Angeles (LADOT meter sensors — vacant meters in real time)
 - **Location edition:** London, Seoul, Tokyo, Osaka, Bangkok (OpenStreetMap base; live sources added city by city where a free official API exists)
-- **US West Coast (v0.9.1):** six cities live — Los Angeles (live meter vacancy), Seattle, Portland, San Francisco, San Diego, Las Vegas. The latter five are location edition for now and say so honestly in the UI; no live vacancy is claimed where no free official API exists yet
+- **US West Coast (v0.9.2):** six cities live — Los Angeles (live meter vacancy), Seattle, Portland, San Francisco, San Diego, Las Vegas. The latter five are location edition for now and say so honestly in the UI; no live vacancy is claimed where no free official API exists yet
 - Five one-tap choices everywhere: toilets / toilet with parking / parking spaces / car parks / convenience stores, plus district SEO pages (e.g. Hong Kong's 18 districts, Macau parishes)
 - API keys are read from environment variables only (`DSAT_APPCODE`, `LTA_ACCOUNT_KEY`, `TFL_APP_KEY`) — never committed
 
