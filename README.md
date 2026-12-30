@@ -57,6 +57,8 @@ The mobile web app offers five one-tap choices — toilet / toilet with easy par
 
 - **Hybrid freshness (optional):** when a Google Places API key is configured on the gateway, convenience-store results and venue names come from Google Places (fresher brand/branch data) within a hard monthly quota cap; past the cap — or with no key — everything falls back to OpenStreetMap automatically. Live parking always stays on TDX. Google data is never copied into OpenStreetMap.
 - **Report wrong data:** every result card has a red 「回報錯誤」(report error) button. Reports go to a persistent queue: closed/private places get flagged, repeated reports auto-hide the listing, and verified fixes are applied as an overlay — and contributed back to OpenStreetMap from the on-site report.
+- **Usage stats (aggregate only):** the web app counts queries in aggregate — by kind, city/district, source channel (`?src=`), language, device type, and success/empty — so operators can see whether anyone is actually using it. Raw IP addresses are never stored (visitor estimates use a salted, daily-rotating hash kept at most 30 days), precise GPS trails are never recorded, and no names, phone numbers, or accounts are collected. The homepage carries a short privacy note saying so, and a token-protected `/stats` page shows totals, last 7/30 days, and breakdowns.
+- **Share preview:** the homepage ships Open Graph / Twitter Card meta plus a 1200×630 `/og.png`, so links shared to Facebook, LINE, or X show a title, description, and image instead of a bare URL. Business inquiries go to the contact email in the page footer.
 
 ## Roadmap
 
