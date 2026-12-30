@@ -395,7 +395,7 @@ class TestEnglishLanding(unittest.TestCase):
     def test_en_home_landing_sections(self):
         en = app.render_home("en")
         for needle in ("Need a toilet, but nowhere to park?", "How it works",
-                       "Five searches in one place", "Cities with live vacancy",
+                       "Five searches, plus an urgent row", "Cities with live vacancy",
                        "Good to know", "airi@amrie.tw",
                        'href="/hong-kong?lang=en"', 'href="/macau?lang=en"',
                        "Toilet with parking", "Transport Bureau (DSAT)"):
@@ -778,3 +778,62 @@ class TestEnglishDefaultLanding(unittest.TestCase):
         self.assertIn('hreflang="x-default" href="' + app.SITE_URL + '/"',
                       en_home)
         self.assertIn('<html lang="en">', en_home)
+
+
+class TestPitStopExtraKinds(unittest.TestCase):
+    def test_kinds_and_labels(self):
+        self.assertEqual(app.KINDS, ["toilet", "toilet_parking", "parking_space",
+                                     "parking", "convenience"])
+        self.assertEqual(app.EXTRA_KINDS, ["charging", "pharmacy", "clinic"])
+        self.assertEqual(app.KIND_LABEL["charging"][1:], ("充電站", "EV charging", "สถานีชาร์จรถยนต์ไฟฟ้า"))
+        self.assertEqual(app.KIND_LABEL["pharmacy"][1:], ("藥局", "Pharmacy", "ร้านขายยา"))
+        self.assertEqual(app.KIND_LABEL["clinic"][1:], ("診所", "Clinic", "คลินิก"))
+
+    def test_home_urgent_row_and_brand_core_default(self):
+        for lang, brand, urgent in (("en", "PitStop by AMRIE", "EV charging"),
+                                    ("zh", "停靠站 PitStop by AMRIE", "充電站"),
+                                    ("th", "PitStop by AMRIE", "สถานีชาร์จรถยนต์ไฟฟ้า")):
+            page = app.render_home(lang)
+            self.assertIn(brand, page)
+            self.assertIn(urgent, page)
+            for k in app.EXTRA_KINDS:
+                self.assertIn(f'data-kind="{k}"', page)
+            # core default unchanged
+            self.assertIn('class="kind active" data-kind="toilet_parking"', page)
+
+    def test_advertise_mother_brand_no_price(self):
+        for lang in ("en", "zh"):
+            page = app.render_advertise(lang)
+            self.assertIn("PitStop by AMRIE", page)
+            self.assertIn("airi@amrie.tw", page)
+            for bad in ("NT$", "US$", "checkout", "免費", "诚实", "誠實"):
+                self.assertNotIn(bad, page)
+
+    def test_extra_cards_charging_power_no_live(self):
+        pts = [{"osm_id": "node/1", "lat": 22.298, "lon": 114.172,
+                "tags": {"amenity": "charging_station", "name": "Test Charger",
+                         "brand": "ChargeCo", "capacity": "4",
+                         "socket:type2:output": "22 kW",
+                         "opening_hours": "24/7"}}]
+        with mock.patch.object(app, "osm_extra", return_value=pts):
+            d = app.nearby(22.298, 114.172, "charging", "en")
+        self.assertEqual(d["kind"], "charging")
+        c = d["results"][0]
+        self.assertIn("22 kW", c["desc"])
+        self.assertIn("4 charging bays", c["desc"])
+        self.assertIn("Hours 24/7", c["desc"])
+        self.assertEqual(c["vacancy_text"], "No live charging status")
+        self.assertFalse(c["live"])
+
+    def test_extra_cards_pharmacy_clinic_hours_only_if_mapped(self):
+        pts = [{"osm_id": "node/2", "lat": 13.7466, "lon": 100.5347,
+                "tags": {"amenity": "pharmacy", "name": "ร้านยา Test"}}]
+        with mock.patch.object(app, "osm_extra", return_value=pts):
+            d = app.nearby(13.7466, 100.5347, "pharmacy", "th")
+        self.assertEqual(d["results"][0]["desc"], "")
+        pts2 = [{"osm_id": "node/3", "lat": 22.298, "lon": 114.172,
+                 "tags": {"amenity": "clinic", "name": "Test Clinic",
+                          "opening_hours": "Mo-Fr 09:00-18:00"}}]
+        with mock.patch.object(app, "osm_extra", return_value=pts2):
+            d2 = app.nearby(22.298, 114.172, "clinic", "zh")
+        self.assertIn("營業時間 Mo-Fr 09:00-18:00", d2["results"][0]["desc"])

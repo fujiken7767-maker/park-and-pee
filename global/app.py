@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.9.2-en-default"
+VERSION = "0.10.0-pitstop-ev-pharmacy"
 PORT = int(os.environ.get("PORT", "8080"))
 SITE_URL = os.environ.get("SITE_URL", "https://global.amrie.tw").rstrip("/")
 REPORT_QUEUE = os.environ.get("REPORT_QUEUE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports.jsonl"))
@@ -95,12 +95,19 @@ TFL_PLACE_API = "https://api.tfl.gov.uk/Place/Type/CarPark"
 TFL_OCC_API = "https://api.tfl.gov.uk/Occupancy/CarPark"
 
 KINDS = ["toilet", "toilet_parking", "parking_space", "parking", "convenience"]
+# 急找區（PitStop 生活資訊站，2026-12-30 Ken哥拍板）：充電站/藥局/診所，
+# 與五功能同列但不取代核心預設（好泊車的洗手間仍預設選中）。
+EXTRA_KINDS = ["charging", "pharmacy", "clinic"]
+ALL_KINDS = KINDS + EXTRA_KINDS
 KIND_LABEL = {
     "toilet": ("🚻", "洗手間", "Toilets", "ห้องน้ำ"),
     "toilet_parking": ("🚻🅿️", "好泊車的洗手間", "Toilet with parking", "ห้องน้ำที่มีที่จอดรถ"),
     "parking_space": ("🅿️", "泊車位", "Parking spaces", "ช่องจอดรถ"),
     "parking": ("🏢🅿️", "停車場", "Car parks", "ลานจอดรถ"),
     "convenience": ("🏪", "便利店", "Convenience stores", "ร้านสะดวกซื้อ"),
+    "charging": ("⚡", "充電站", "EV charging", "สถานีชาร์จรถยนต์ไฟฟ้า"),
+    "pharmacy": ("💊", "藥局", "Pharmacy", "ร้านขายยา"),
+    "clinic": ("🏥", "診所", "Clinic", "คลินิก"),
 }
 STREET_PARKING = {"street_side", "lane", "on_street", "street"}
 
@@ -1058,6 +1065,10 @@ def vacancy_text(item, lang):
         return {"zh": "即時車位：已滿", "th": "ที่จอดว่างตอนนี้: เต็ม"}.get(lang, "Live: full")
     if st == "closed":
         return {"zh": "停車場現已關閉", "th": "ลานจอดรถปิดอยู่"}.get(lang, "Car park closed")
+    if item.get("kind") in ("pharmacy", "clinic", "convenience", "toilet"):
+        return ""
+    if item.get("kind") == "charging":
+        return {"zh": "沒有即時充電狀態資料", "th": "ไม่มีข้อมูลสถานะการชาร์จแบบเรียลไทม์"}.get(lang, "No live charging status")
     return {"zh": "沒有即時車位資料", "th": "ไม่มีข้อมูลที่จอดว่างแบบเรียลไทม์"}.get(lang, "No live vacancy data")
 
 
@@ -1442,6 +1453,76 @@ def convenience_cards(lat, lon, radius, lang, deadline, limit=10):
     return cards[:limit]
 
 
+def osm_extra(lat, lon, radius, deadline, kind):
+    sels = {"charging": ['nwr["amenity"="charging_station"]'],
+            "pharmacy": ['nwr["amenity"="pharmacy"]'],
+            "clinic": ['nwr["amenity"~"^(clinic|doctors)$"]']}[kind]
+    els = overpass(_q(sels, lat, lon, radius), deadline)
+    return _elements_to_points(els)
+
+
+def extra_cards(lat, lon, radius, lang, deadline, kind, limit=10):
+    """急找區：充電站/藥局/診所。品牌/功率/營業時間 OSM 有才標，沒有不編；
+    充電站無即時狀態老實標（vacancy_text）。"""
+    fallback = {"charging": {"zh": "充電站", "th": "สถานีชาร์จรถยนต์ไฟฟ้า"},
+                "pharmacy": {"zh": "藥局", "th": "ร้านขายยา"},
+                "clinic": {"zh": "診所", "th": "คลินิก"}}[kind].get(
+                    lang, {"charging": "EV charging station", "pharmacy": "Pharmacy",
+                           "clinic": "Clinic"}[kind])
+    cards = []
+    for p in osm_extra(lat, lon, radius, deadline, kind):
+        t = p["tags"]
+        name, local_name = pick_name(t, lang, fallback)
+        bits = []
+        brand = (t.get("brand") or t.get("operator") or "").strip()
+        if brand and brand not in name:
+            bits.append(brand)
+        if kind == "charging":
+            # 功率：charging_station:output / socket:*:output，OSM 有才顯示
+            power = (t.get("charging_station:output") or "").strip()
+            if not power:
+                outs = [v for k, v in t.items()
+                        if k.startswith("socket:") and k.endswith(":output") and v]
+                power = " / ".join(sorted(set(outs)))
+            if power:
+                bits.append({"zh": f"功率 {power}", "th": f"กำลังไฟ {power}"}.get(
+                    lang, f"Power {power}"))
+            cap = (t.get("capacity") or "").strip()
+            if cap:
+                bits.append({"zh": f"{cap} 個充電位", "th": f"{cap} ช่องชาร์จ"}.get(
+                    lang, f"{cap} charging bays"))
+            sockets = sorted({k.split(":")[1] for k in t
+                              if k.startswith("socket:") and len(k.split(":")) == 2
+                              and t[k] not in ("0", "no")})
+            if sockets:
+                bits.append(", ".join(sockets))
+        if t.get("opening_hours"):
+            bits.append({"zh": "營業時間 ", "th": "เวลาเปิด "}.get(
+                lang, "Hours ") + t["opening_hours"])
+        addr = (t.get("addr:full") or "").strip() or " ".join(
+            x for x in (t.get("addr:street"), t.get("addr:housenumber")) if x)
+        if addr:
+            if lang == "en" and _script_of(addr) != "latin":
+                local_name = _join_local(local_name, addr)
+            elif lang == "th" and _script_of(addr) != "thai":
+                local_name = _join_local(local_name, addr)
+            else:
+                bits.append(addr)
+        if local_name == name:
+            local_name = None
+        cards.append(_card({
+            "id": f"osm:{p['osm_id']}", "kind": kind, "name": name,
+            "local_name": local_name, "desc": "・".join(bits),
+            "purchase_required": False,
+            "lat": p["lat"], "lon": p["lon"],
+            "distance_m": round(hav(lat, lon, p["lat"], p["lon"])),
+            "live": False, "vacancy": None, "vacancy_status": "no_data",
+            "lastupdate": None, "source": "OpenStreetMap",
+        }, lang))
+    cards.sort(key=lambda x: x["distance_m"])
+    return cards[:limit]
+
+
 def toilet_parking_cards(lat, lon, radius, lang, deadline, limit=8, accessible=False):
     """核心功能：廁所＋最近停車點配對，標停車離廁所多遠；
     香港停車場附即時空位。排序看「走到廁所＋停車到廁所」總距離。"""
@@ -1535,7 +1616,7 @@ def toilet_parking_cards(lat, lon, radius, lang, deadline, limit=8, accessible=F
 
 def nearby(lat, lon, kind, lang="zh", radius=1200, accessible=False):
     """單項查詢入口：總預算 QUERY_BUDGET_SEC，上游掛掉快速回空＋提示。"""
-    if kind not in KINDS:
+    if kind not in ALL_KINDS:
         kind = "toilet_parking"
     radius = max(300, min(int(radius), 3000))
     deadline = time.time() + QUERY_BUDGET_SEC
@@ -1551,6 +1632,8 @@ def nearby(lat, lon, kind, lang="zh", radius=1200, accessible=False):
             results = parking_space_cards(lat, lon, radius, lang, deadline)
         elif kind == "parking":
             results, note = parking_cards(lat, lon, radius, lang, deadline)
+        elif kind in EXTRA_KINDS:
+            results = extra_cards(lat, lon, radius, lang, deadline, kind)
         else:
             results = convenience_cards(lat, lon, radius, lang, deadline)
     except UpstreamDown:
@@ -1741,9 +1824,16 @@ def render_home(lang="en"):
         f'<button class="kind{" active" if k == "toilet_parking" else ""}" data-kind="{k}">'
         f'<span class="ico">{KIND_LABEL[k][0]}</span>{KIND_LABEL[k][{"zh":1,"en":2,"th":3}.get(lang,2)]}</button>'
         for k in KINDS)
+    urgent_buttons = "".join(
+        f'<button class="kind urgent" data-kind="{k}">'
+        f'<span class="ico">{KIND_LABEL[k][0]}</span>{KIND_LABEL[k][{"zh":1,"en":2,"th":3}.get(lang,2)]}</button>'
+        for k in EXTRA_KINDS)
+    urgent_h = {"zh": "急著找：充電站・藥局・診所",
+                "th": "ต้องการด่วน: ชาร์จรถ・ร้านขายยา・คลินิก"}.get(
+                    lang, "Need it now: EV charging · Pharmacy · Clinic")
     t = {
         "title": "好泊車的洗手間" if zh else "Park & Pee",
-        "sub": "搜尋附近洗手間和泊車位・即時車位城市：香港・澳門" if zh else "Find toilets and parking near you · Live vacancy cities: Hong Kong · Macau",
+        "sub": "停靠站 PitStop by AMRIE 旗下工具・搜尋附近洗手間和泊車位・即時車位城市：香港・澳門" if zh else "A PitStop by AMRIE tool · Find toilets and parking near you · Live vacancy cities: Hong Kong · Macau",
         "locate": "📍 使用我的位置搜尋" if zh else "📍 Use my location",
         "locating": "定位中…" if zh else "Locating…",
         "searching": "搜尋中…" if zh else "Searching…",
@@ -1784,7 +1874,7 @@ def render_home(lang="en"):
     }
     if lang == "th":
         t.update({
-            "title": "ห้องน้ำที่มีที่จอดรถ", "sub": "ค้นหาห้องน้ำและที่จอดรถใกล้คุณ · กรุงเทพฯ",
+            "title": "ห้องน้ำที่มีที่จอดรถ", "sub": "เครื่องมือของ PitStop by AMRIE · ค้นหาห้องน้ำและที่จอดรถใกล้คุณ · กรุงเทพฯ",
             "locate": "📍 ใช้ตำแหน่งของฉัน", "locating": "กำลังระบุตำแหน่ง…",
             "searching": "กำลังค้นหา…", "geo_fail": "ระบุตำแหน่งไม่ได้ โปรดอนุญาตการเข้าถึงตำแหน่ง",
             "report": "แจ้งข้อมูลผิด", "reported": "ส่งเรื่องถึงฝ่ายบริการแล้ว ขอบคุณครับ/ค่ะ",
@@ -1821,7 +1911,8 @@ def render_home(lang="en"):
         "data.gov.mo. Data provided as-is; please rely on conditions on site.")
     en_landing = """
 <section class="box"><h2 style="margin-top:0">Need a toilet, but nowhere to park?</h2>
-<p>Stuck in traffic in Hong Kong or Macau, desperate for a restroom, and every
+<p>Park &amp; Pee is a tool of <strong>PitStop by AMRIE</strong>, the stop-and-go
+life information station for drivers. Stuck in traffic in Hong Kong or Macau, desperate for a restroom, and every
 street is jammed? Park &amp; Pee pairs each toilet with the parking near it, and
 shows live car park vacancy for Hong Kong and Macau — so you pick a spot that
 actually has space before you drive over, instead of circling the block.</p>
@@ -1829,10 +1920,10 @@ actually has space before you drive over, instead of circling the block.</p>
 <ol style="padding-left:20px;line-height:1.7">
 <li>Tap <strong>Use my location</strong> (or open a city page below).</li>
 <li>Choose a search: toilets, toilet with parking, parking spaces, car parks,
-or convenience stores.</li>
+convenience stores — or the urgent row: EV charging, pharmacy, clinic.</li>
 <li>See distance, parking near each restroom, and live spaces left — then tap
 Directions and go.</li></ol>
-<h3>Five searches in one place</h3>
+<h3>Five searches, plus an urgent row</h3>
 <ul style="padding-left:20px;line-height:1.7">""" + "".join(
         f"<li><strong>{h}</strong> — {d}</li>" for h, d in _FEATURES["en"]) + """</ul>
 <h3>Cities with live vacancy &amp; new cities</h3>
@@ -1883,6 +1974,8 @@ header h1{{margin:0;font-size:26px}}header p{{margin:4px 0 0;opacity:.9}}
 .lang a{{color:#fff;text-decoration:none}}
 main{{max-width:640px;margin:0 auto;padding:14px}}
 .kinds{{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}}
+.kinds.urgent-row{{grid-template-columns:repeat(3,1fr)}}
+.kind.urgent{{font-size:16px;padding:13px 4px}}
 .kind{{font-size:19px;padding:16px 8px;border:2px solid #d5dbe3;border-radius:16px;background:#fff;cursor:pointer}}
 .kind .ico{{display:block;font-size:30px;margin-bottom:4px}}
 .kind.active{{border-color:#0f766e;background:#e6f4f1;font-weight:700}}
@@ -1910,6 +2003,8 @@ footer a{{color:#52606d}}
 <h1>🚻🅿️ {t['title']}</h1><p>{t['sub']}</p></header>
 <main>
 <div class="kinds">{buttons}</div>
+<h2 style="font-size:17px;margin:16px 0 8px">{urgent_h}</h2>
+<div class="kinds urgent-row">{urgent_buttons}</div>
 <button id="accessibleToggle" aria-pressed="false">{t['accessible']}</button>
 <button id="locate">{t['locate']}</button>
 <div id="out"></div>
@@ -1922,6 +2017,7 @@ footer a{{color:#52606d}}
 <section class="box"><a href="/advertise?lang={lang}" style="font-weight:700;color:#0f766e">📣 {t['advertise']}</a>{'' if zh else ' — car parks, malls and petrol stations: email <a href="mailto:airi@amrie.tw" style="color:#0f766e;font-weight:700">airi@amrie.tw</a>'}</section>
 </main>
 <footer>
+停靠站 PitStop by AMRIE — Park &amp; Pee is a PitStop by AMRIE tool.<br>
 {footer_text}
 </footer>
 <script>
@@ -1968,7 +2064,7 @@ async function search(){{
       h+=c.parking_name?`<div class="meta">🅿️ {t['parking_near']}：${{c.parking_name}}${{c.parking_local_name?' ('+c.parking_local_name+')':''}}（{t['from_toilet']} ${{c.parking_distance_m}} {t['away']}）</div>`
                        :`<div class="meta">🅿️ {t['no_parking']}</div>`;
     }}
-    if(kind==='parking'||kind==='toilet_parking')
+    if(kind==='parking'||kind==='toilet_parking'||kind==='charging')
       h+=`<div class="meta vac">${{c.vacancy_text}}</div>`;
     if(kind==='toilet_parking'&&c.live_parking_name)
       h+=`<div class="meta vac">🅿️ ${{LANG==='zh'?'最近有空位':LANG==='th'?'ที่จอดว่างใกล้ที่สุด':'Nearest with live vacancy'}}：${{c.live_parking_name}}${{c.live_parking_local_name?' ('+c.live_parking_local_name+')':''}}（{t['from_toilet']} ${{c.live_parking_distance_m}} {t['away']}）・${{c.live_parking_vacancy_text}}</div>`;
@@ -2609,17 +2705,26 @@ _FEATURES = {
            ("🚻🅿️ 好泊車的洗手間", "核心功能：洗手間配對最近泊車位，標明泊車位距離洗手間多遠，附近停車場有即時車位資料會一併顯示剩餘車位。"),
            ("🅿️ 泊車位", "路邊泊車位，標示編號、車位數目、收費時段及停泊時限。"),
            ("🏢🅿️ 停車場", "標示政府／商業停車場及地址，香港、澳門附即時車位資料及更新時間；新加坡 HDB、洛杉磯路邊感測附即時；倫敦、首爾、日本與美國西岸城市先顯示位置並標明即時資料狀態。"),
-           ("🏪 便利店", "品牌加分店或地址，急尿時也是可靠後備。")],
+           ("🏪 便利店", "品牌加分店或地址，急尿時也是可靠後備。"),
+           ("⚡ 充電站", "急找區：品牌、功率、充電位數地圖有標就顯示；沒有即時充電狀態資料會老實標明。"),
+           ("💊 藥局", "急找區：附近藥局，營業時間地圖有標就顯示。"),
+           ("🏥 診所", "急找區：附近診所，營業時間地圖有標就顯示。")],
     "en": [("🚻 Toilets", "Public toilets and places open to the public only; schools and other restricted venues are excluded, and purchase-required toilets are labelled."),
            ("🚻🅿️ Toilet with parking", "The core search: each toilet paired with its nearest parking, the walking distance between them, and live spaces left where available."),
            ("🅿️ Parking spaces", "On-street spaces with bay numbers, capacity, paid hours and maximum stay where mapped."),
            ("🏢🅿️ Car parks", "Government or commercial, with address; Hong Kong and Macau include live vacancy and update time, Singapore HDB and Los Angeles meter sensors include live data; London, Seoul, Japan and the US West Coast cities show locations with live-data status labelled."),
-           ("🏪 Convenience stores", "Brand plus branch or address — a reliable backup when you need one fast.")],
+           ("🏪 Convenience stores", "Brand plus branch or address — a reliable backup when you need one fast."),
+           ("⚡ EV charging", "Urgent row: brand, power and bay count where mapped; no live charging status is labelled as such."),
+           ("💊 Pharmacy", "Urgent row: pharmacies near you, opening hours where mapped."),
+           ("🏥 Clinic", "Urgent row: clinics near you, opening hours where mapped.")],
     "th": [("🚻 ห้องน้ำ", "เฉพาะห้องน้ำสาธารณะและสถานที่ที่เปิดให้บุคคลทั่วไปเข้า โรงเรียนและสถานที่จำกัดสิทธิ์ไม่แสดง ห้องน้ำที่ต้องซื้อสินค้าจะระบุไว้"),
            ("🚻🅿️ ห้องน้ำที่มีที่จอดรถ", "ค้นหาหลัก: ห้องน้ำแต่ละแห่งคู่กับที่จอดรถใกล้ที่สุด บอกระยะเดินระหว่างกัน และที่จอดว่างแบบเรียลไทม์ในเมืองที่มีข้อมูล"),
            ("🅿️ ช่องจอดรถ", "ช่องจอดริมถนน พร้อมเลขช่อง จำนวนช่อง เวลาเก็บค่าจอด และเวลาจอดสูงสุดเท่าที่มีในแผนที่"),
            ("🏢🅿️ ลานจอดรถ", "ลานจอดของรัฐหรือเอกชนพร้อมที่อยู่ ฮ่องกงและมาเก๊ามีที่จอดว่างแบบเรียลไทม์ กรุงเทพฯ แสดงตำแหน่งพร้อมระบุสถานะข้อมูล"),
-           ("🏪 ร้านสะดวกซื้อ", "ชื่อแบรนด์พร้อมสาขาหรือที่อยู่ ตัวช่วยสำรองเมื่อต้องการด่วน")],
+           ("🏪 ร้านสะดวกซื้อ", "ชื่อแบรนด์พร้อมสาขาหรือที่อยู่ ตัวช่วยสำรองเมื่อต้องการด่วน"),
+           ("⚡ สถานีชาร์จรถยนต์ไฟฟ้า", "แถวด่วน: แบรนด์ กำลังไฟ และจำนวนช่องชาร์จเท่าที่มีในแผนที่ ไม่มีข้อมูลสถานะแบบเรียลไทม์จะระบุไว้"),
+           ("💊 ร้านขายยา", "แถวด่วน: ร้านขายยาใกล้คุณ เวลาเปิดเท่าที่มีในแผนที่"),
+           ("🏥 คลินิก", "แถวด่วน: คลินิกใกล้คุณ เวลาเปิดเท่าที่มีในแผนที่")],
 }
 
 
@@ -2683,7 +2788,7 @@ footer a{{color:#52606d}}
 <p>{t['pain']}</p>
 <a class="cta" href="/?lang={lang}">{t['cta']}</a>
 <a class="demo" href="/?lang={lang}&amp;lat={c['lat']}&amp;lon={c['lon']}">{t['demo']}</a>
-<h2>{dict(zh='五種搜尋，一次找齊', th='ค้นหา 5 แบบในที่เดียว').get(lang, 'Five searches in one place')}</h2>
+<h2>{dict(zh='五種搜尋＋急找區，一次找齊', th='ค้นหา 5 แบบ + แถวด่วนในที่เดียว').get(lang, 'Five searches plus an urgent row')}</h2>
 <ul>{feats}</ul>
 <h2>{t['source_h']}</h2>
 <p>{t['source']}</p>
@@ -2700,6 +2805,7 @@ footer a{{color:#52606d}}
 <a href="/advertise?lang={lang if lang in ('zh','en') else 'en'}">{dict(zh='廣告 / 合作', th='โฆษณา / ร่วมมือ').get(lang, 'Advertise / Partner')}</a></p>
 </main>
 <footer>
+停靠站 PitStop by AMRIE — Park &amp; Pee is a PitStop by AMRIE tool.<br>
 地圖資料 © OpenStreetMap contributors（ODbL）。香港停車場即時車位資料來源：香港特別行政區政府運輸署／數字政策辦公室，經 DATA.GOV.HK 提供；知識產權屬香港特區政府及相關機構所有。澳門停車場即時車位資料來源：澳門特別行政區政府交通事務局（DSAT），經 data.gov.mo 開放數據平台提供。洛杉磯路邊感測資料來源：LADOT，經 data.lacity.org 提供。倫敦停車場資料：Powered by TfL Open Data。資料按現況提供，出發前請以現場為準。<br>
 Map data © OpenStreetMap contributors (ODbL). Hong Kong live parking vacancy data: Transport Department / Digital Policy Office, Government of the HKSAR, via DATA.GOV.HK; intellectual property rights belong to the Government of the HKSAR and the relevant organisations. Macau live parking vacancy data: Transport Bureau (DSAT), Macao SAR Government, via data.gov.mo. Los Angeles meter sensor data: LADOT via data.lacity.org. London car park data: Powered by TfL Open Data. Data provided as-is; please rely on conditions on site.
 </footer>
@@ -2851,7 +2957,7 @@ footer a{{color:#52606d}}
 <a href="/?lang={lang}">{'返回首頁搜尋' if zh else 'Back to search'}</a> ·
 <a href="/advertise?lang={lang}">{'廣告 / 合作' if zh else 'Advertise / Partner'}</a></p>
 </main>
-<footer>地圖資料 © OpenStreetMap contributors（ODbL）。{src_zh}資料按現況提供，出發前請以現場為準。<br>
+<footer>停靠站 PitStop by AMRIE — Park &amp; Pee is a PitStop by AMRIE tool.<br>地圖資料 © OpenStreetMap contributors（ODbL）。{src_zh}資料按現況提供，出發前請以現場為準。<br>
 Map data © OpenStreetMap contributors (ODbL). {src_en} Data provided as-is; please rely on conditions on site.</footer>
 </body></html>"""
 
@@ -2861,22 +2967,30 @@ def render_advertise(lang="en"):
     # 不做自助置頂結帳、不放價格方案，金流等有人用再說。
     zh = lang == "zh"
     if zh:
-        body = """<h1>📣 廣告 / 合作</h1>
-<p>歡迎停車場、商場、油站等商戶洽談置頂合作，電郵至
+        body = """<h1>📣 廣告 / 合作｜停靠站 PitStop by AMRIE</h1>
+<p>停靠站 PitStop by AMRIE 是給駕車族的生活資訊站，Park &amp; Pee
+（好泊車的洗手間）是旗下工具，另外還有充電站、藥局、診所等急著找的搜尋。
+歡迎停車場、充電營運商、藥局診所連鎖、商場、油站等商戶洽談置頂合作，
+讓開車途中急著找地方停、找充電、找藥局的人先看到你。電郵至
 <a href="mailto:airi@amrie.tw">airi@amrie.tw</a> 即可，我們會回覆你。</p>
 <p>付費置頂會標示「Sponsored」，不會混入一般搜尋結果。</p>"""
     else:
-        body = """<h1>📣 Advertise / Partner</h1>
-<p>Car parks, malls, petrol stations and other operators are welcome to
-discuss sponsored placement with us. Just email
+        body = """<h1>📣 Advertise / Partner | PitStop by AMRIE</h1>
+<p>PitStop by AMRIE is the stop-and-go life information station for drivers.
+Park &amp; Pee (toilet with parking) is one of its tools, alongside urgent
+searches for EV charging, pharmacies and clinics. Car park operators, EV
+charging networks, pharmacy and clinic chains, malls and petrol stations are
+welcome to discuss sponsored placement: reach drivers who need to stop,
+charge, or find a pharmacy right now. Just email
 <a href="mailto:airi@amrie.tw">airi@amrie.tw</a> and we will get back to you.</p>
 <p>Paid placements are labelled “Sponsored” and never disguised as organic results.</p>"""
-    seo_title = ("廣告 / 合作｜香港澳門好泊車的洗手間 Park & Pee" if zh else
-                 "Advertise / Partner | Park & Pee Hong Kong & Macau")
-    seo_desc = ("停車場、商場、油站商戶洽談置頂合作：讓駕車找洗手間、找泊車位的人"
-                "在香港、澳門停車場剩餘車位搜尋裡先看到你。" if zh else
-                "Sponsored placement for car parks, malls and petrol stations: reach "
-                "drivers searching Hong Kong car park vacancy and Macau parking vacancy.")
+    seo_title = ("廣告 / 合作｜停靠站 PitStop by AMRIE" if zh else
+                 "Advertise / Partner | PitStop by AMRIE")
+    seo_desc = ("停靠站 PitStop by AMRIE 業配合作：停車場、充電營運商、藥局診所連鎖、商場、油站，"
+                "讓開車途中急著找洗手間、泊車位、充電站、藥局的人先看到你。" if zh else
+                "Sponsored placement on PitStop by AMRIE for car park operators, EV "
+                "charging networks, pharmacy and clinic chains, malls and petrol "
+                "stations: reach drivers searching for parking, charging and pharmacies.")
     return f"""<!DOCTYPE html>
 <html lang="{'zh-Hant' if zh else 'en'}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -2889,6 +3003,7 @@ a{{color:#0f766e}}h1{{font-size:26px}}</style></head>
 <a href="/hong-kong?lang={lang}">{'香港專頁' if zh else 'Hong Kong page'}</a> ·
 <a href="/macau?lang={lang}">{'澳門專頁' if zh else 'Macau page'}</a> ·
 <a href="/advertise?lang={'en' if zh else 'zh'}">{'English' if zh else '繁體中文'}</a></p>
+<footer style="color:#7a8794;font-size:12.5px">停靠站 PitStop by AMRIE — Park &amp; Pee is a PitStop by AMRIE tool.</footer>
 </main></body></html>"""
 
 
@@ -2942,7 +3057,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, render_sitemap(), "application/xml; charset=utf-8")
         elif u.path == "/health":
             self._json(200, {"ok": True, "version": VERSION,
-                             "kinds": KINDS, "hk_live_vacancy": True})
+                             "kinds": ALL_KINDS, "hk_live_vacancy": True})
         elif u.path == "/api/nearby":
             try:
                 lat = float(q["lat"][0]); lon = float(q["lon"][0])
