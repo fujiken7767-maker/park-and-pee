@@ -4,10 +4,21 @@
 
 Ask your AI one sentence — *"Where's a toilet near me with easy parking?"* — and get the nearest toilets ranked by **parkability first**, with distance, nearby parking lots, and a navigation link.
 
-Taiwan first, global next. Free and open source.
+Taiwan first, now global. Free and open source.
 
-**Live demo:** https://park-pee-tdx-dm6lkz44oa-el.a.run.app/  
-**Ask your AI:** https://park-pee-tdx-dm6lkz44oa-el.a.run.app/ai
+**Taiwan:** https://park-pee-tdx-dm6lkz44oa-el.a.run.app/  
+**Ask your AI:** https://park-pee-tdx-dm6lkz44oa-el.a.run.app/ai  
+**Global (English):** https://global.amrie.tw/en
+
+## Global edition
+
+The global web app (`global/app.py`, Python standard library only) covers cities where parking is famously hard and toilets are hard to find, with an English-first interface plus local languages:
+
+- **Live parking vacancy:** Hong Kong (data.gov.hk), Macau (DSAT), Singapore (data.gov.sg HDB + LTA DataMall), Los Angeles (LADOT meter sensors — vacant meters in real time)
+- **Location edition:** London, Seoul, Tokyo, Osaka, Bangkok (OpenStreetMap base; live sources added city by city where a free official API exists)
+- **US West Coast:** Los Angeles is live; more West Coast cities are in progress
+- Five one-tap choices everywhere: toilets / toilet with parking / parking spaces / car parks / convenience stores, plus district SEO pages (e.g. Hong Kong's 18 districts, Macau parishes)
+- API keys are read from environment variables only (`DSAT_APPCODE`, `LTA_ACCOUNT_KEY`, `TFL_APP_KEY`) — never committed
 
 ## Why
 
@@ -68,9 +79,10 @@ The mobile web app offers five one-tap choices — toilet / toilet with easy par
 - [x] AI entry page + public JSON API (`/api/nearby`, OpenAPI, llms.txt)
 - [x] Report-error button on every card + correction overlay queue
 - [x] Google Places hybrid freshness with hard monthly quota cap, OSM fallback
+- [x] Global edition: Hong Kong / Macau / Singapore / Los Angeles live vacancy; London / Seoul / Tokyo / Osaka / Bangkok location edition; English-first UI
+- [ ] US West Coast expansion (Los Angeles live, more cities in progress)
 - [ ] MOENV official toilet layer
 - [ ] Geocoder (replace the small built-in place list)
-- [ ] Global mode: same ranking anywhere OpenStreetMap has data
 
 ## 繁體中文
 

@@ -138,7 +138,8 @@ BASE = os.environ.get("PARKPEE_BASE", "https://park-pee-tdx-dm6lkz44oa-el.a.run.
 KINDS = {"toilet": ('nwr["amenity"="toilets"]', "廁所"),
          "parking_space": ('nwr["amenity"="parking_space"]', "停車位"),
          "parking": ('nwr["amenity"="parking"]', "停車場"),
-         "convenience": ('nwr["shop"="convenience"]', "超商")}
+         "convenience": ('nwr["shop"="convenience"]', "超商"),
+         "fuel": ('nwr["amenity"="fuel"]', "加油站")}
 # 停車位 = 路邊/單格車位；停車場 = 場站式停車場（兩者分開，不混）
 STREET_PARKING = {"street_side", "lane", "on_street", "street"}
 # 22 縣市 rough bbox（TDX City 代碼）；順序重要：小/被包住的先判，
@@ -298,6 +299,112 @@ def _is_public_toilet(t, venues, lat, lon):
         if d_public is None or d_restricted < d_public:
             return False   # 校園內的廁所，未必對外開放
     return True
+PUBLIC_AGENCY_KEYS = ("圖書館","警察局","派出所","分局","公所","市政府","縣政府",
+    "戶政","地政","衛生所","消防局","消防隊","郵局","監理站","稅務","法院",
+    "檢察署","文化中心","活動中心","行政中心","政府機關","公立","國立","市立","縣立")
+def _is_public_agency(*texts):
+    """公家機關設施（Ken 2026-12-30）：圖書館/公所/派出所等公部門
+    廁所基本上不需消費，直接標不需消費，overlay 需消費不生效。"""
+    probe = " ".join(str(x or "") for x in texts)
+    return any(k in probe for k in PUBLIC_AGENCY_KEYS)
+
+# ---- 親子廁所/尿布台（Ken 2026-12-30 拍板，下一版）----
+# 只認 OSM 明確標記或名稱明寫，查不到就老實標未建檔，不編造：
+# changing_table=yes/limited、family=yes、toilets:access=family、
+# 名稱含親子廁所/家庭廁所/哺乳室；場所（百貨/圖書館等）標記
+# 尿布台時信心較低，標 venue_tag 讓前端/AI 知道是場所層級資料。
+_FAMILY_NAME_WORDS = ("親子廁所", "家庭廁所", "親子洗手間", "家庭洗手間",
+                      "哺乳室", "育嬰室", "family toilet", "baby changing")
+_CHANGING_KEYS = ("changing_table", "toilets:changing_table", "baby_change",
+                  "diaper_changing_table")
+def _family_info(t, venues, lat, lon):
+    feats, conf, explicit_no = [], None, False
+    def _scan(tags, source):
+        nonlocal conf, explicit_no
+        for k in _CHANGING_KEYS:
+            v = str(tags.get(k) or "").strip().lower()
+            if v in ("yes", "limited", "designated", "room"):
+                if "尿布台" not in feats: feats.append("尿布台")
+                conf = conf or source
+            elif v == "no" and source == "osm_tag":
+                explicit_no = True
+        if str(tags.get("family") or "").strip().lower() == "yes" \
+                or str(tags.get("toilets:access") or "").strip().lower() == "family" \
+                or str(tags.get("toilets:family") or "").strip().lower() == "yes":
+            if "親子廁所" not in feats: feats.append("親子廁所")
+            conf = conf or source
+        if str(tags.get("nursing_room") or "").strip().lower() in ("yes", "designated"):
+            if "哺乳室" not in feats: feats.append("哺乳室")
+            conf = conf or source
+    _scan(t, "osm_tag")
+    name_probe = " ".join(str(t.get(k) or "") for k in ("name", "description")).lower()
+    if any(w in name_probe for w in _FAMILY_NAME_WORDS):
+        if "親子廁所" not in feats: feats.append("親子廁所")
+        conf = conf or "name"
+    if not feats:
+        # 廁所本身沒標記時，看 80m 內場所（百貨/車站/圖書館）有無尿布台標記
+        for v in venues or []:
+            if _hav(lat, lon, v["lat"], v["lon"]) <= 80:
+                _scan(v["tags"], "venue_tag")
+                if feats: break
+    if feats:
+        src_zh = {"osm_tag": "OSM 標記", "venue_tag": "場所 OSM 標記",
+                  "name": "名稱明寫"}.get(conf, "OSM")
+        return {"family_friendly": True, "family_features": feats,
+                "family_confidence": conf,
+                "family_desc": "👶 有" + "、".join(feats),
+                "family_desc_en": "👶 Family facilities: " + ", ".join(feats)
+                                  + " (OSM data; check on site)"}
+    if explicit_no:
+        return {"family_friendly": False, "family_features": [],
+                "family_confidence": "osm_tag_no",
+                "family_desc": "👶 無尿布台標記，現場確認",
+                "family_desc_en": "👶 No changing table marked; check on site"}
+    return {"family_friendly": None, "family_features": [],
+            "family_confidence": "unknown",
+            "family_desc": "👶 親子設施未標記，現場確認",
+            "family_desc_en": "👶 Family facilities not marked; check on site"}
+
+# ---- 無障礙廁所（Ken 家人建議 2026-12-30）----
+# OSM wheelchair=yes/designated/limited 或 toilets:wheelchair 同值，
+# 名稱明寫無障礙/身障廁所；場所 80m 內 wheelchair 標記信心較低。
+# 全台實測 939/5976（15.7%）有標記；查不到老實標未建檔不編造，
+# 台灣公廁多數依法應有無障礙設施，未標記不代表現場沒有。
+_WC_NAME_WORDS = ("無障礙廁所", "身障廁所", "無障礙洗手間", "accessible toilet",
+                  "wheelchair toilet", "disabled toilet")
+def _wheelchair_info(t, venues, lat, lon):
+    conf, explicit_no, limited = None, False, False
+    def _scan(tags, source):
+        nonlocal conf, explicit_no, limited
+        for k in ("toilets:wheelchair", "wheelchair"):
+            v = str(tags.get(k) or "").strip().lower()
+            if v in ("yes", "designated"):
+                conf = conf or source
+            elif v == "limited":
+                conf = conf or source; limited = True
+            elif v == "no" and source == "osm_tag":
+                explicit_no = True
+    _scan(t, "osm_tag")
+    name_probe = " ".join(str(t.get(k) or "") for k in ("name", "description")).lower()
+    if any(w in name_probe for w in _WC_NAME_WORDS):
+        conf = conf or "name"
+    if not conf:
+        for v in venues or []:
+            if _hav(lat, lon, v["lat"], v["lon"]) <= 80:
+                _scan(v["tags"], "venue_tag")
+                if conf: break
+    if conf:
+        return {"wheelchair_accessible": True,
+                "wheelchair_confidence": conf,
+                "wheelchair_desc": "♿ 有無障礙廁所" + ("（部分無障礙，現場確認）" if limited else ""),
+                "wheelchair_desc_en": "♿ Wheelchair-accessible toilet" + (" (limited access; check on site)" if limited else "")}
+    if explicit_no:
+        return {"wheelchair_accessible": False, "wheelchair_confidence": "osm_tag_no",
+                "wheelchair_desc": "♿ 標記無無障礙設施，現場確認",
+                "wheelchair_desc_en": "♿ Marked not wheelchair-accessible; check on site"}
+    return {"wheelchair_accessible": None, "wheelchair_confidence": "unknown",
+            "wheelchair_desc": "♿ 無障礙設施未標記，現場確認",
+            "wheelchair_desc_en": "♿ Accessibility not marked; check on site"}
 def _venue_desc(t, venues, lat, lon):
     """廁所類型說明：全家/加油站/警局/公廁…，讓人到現場知道怎麼找。"""
     name=t.get("name") or ""
@@ -594,6 +701,33 @@ def _venues_from(els):
         if elat: out.append({"lat": elat, "lon": elon, "tags": t})
     return out
 
+# 加油站油品（Ken 2026-12-30 柴油車痛點）：OSM fuel:* 標記實測全台
+# 加油站 2,219 處，fuel:diesel=yes 350（約16%）、酒精汽油 e3=yes 僅3
+# （台灣賣 E3 非 E10，e10 標記 0）；未標記=未建檔，不代表沒賣。
+_FUEL_TAGS = [("diesel", "柴油"), ("octane_92", "92"), ("octane_95", "95"),
+              ("octane_98", "98"), ("e3", "酒精汽油E3"), ("e10", "酒精汽油E10"),
+              ("e5", "酒精汽油E5"), ("ethanol", "酒精汽油"),
+              ("biodiesel", "生質柴油"), ("lpg", "瓦斯")]
+_ETHANOL_KEYS = ("e3", "e10", "e5", "ethanol", "gasohol_92", "gasohol_95")
+def _fuel_info(t):
+    yes = [zh for k, zh in _FUEL_TAGS
+           if str(t.get("fuel:" + k) or "").lower() == "yes"]
+    diesel = (True if str(t.get("fuel:diesel") or "").lower() == "yes"
+              else False if str(t.get("fuel:diesel") or "").lower() == "no"
+              else None)
+    eth_vals = [str(t.get("fuel:" + k) or "").lower() for k in _ETHANOL_KEYS]
+    ethanol = True if "yes" in eth_vals else (False if "no" in eth_vals else None)
+    brand = t.get("brand") or t.get("operator") or ""
+    desc = "⛽ " + (brand + " " if brand else "")
+    desc += ("有賣：" + "、".join(yes)) if yes else "油品未建檔，現場確認"
+    if diesel is None and yes:
+        desc += "；柴油未建檔，現場確認"
+    return {"brand": brand or None, "fuels": yes, "has_diesel": diesel,
+            "has_ethanol": ethanol, "fuel_desc": desc,
+            "fuel_desc_en": "⛽ " + (brand + " " if brand else "")
+            + (("Sells: " + ", ".join(yes)) if yes
+               else "Fuel types not recorded; check on site")}
+
 def _osm(lat, lon, kind, radius, limit, els=None, venues=None):
     sel, label = KINDS[kind]
     if els is None:
@@ -625,7 +759,10 @@ def _osm(lat, lon, kind, radius, limit, els=None, venues=None):
         t = e.get("tags", {})
         if kind == "parking" and t.get("parking") in STREET_PARKING:
             continue  # 路邊車位歸「停車位」，不混進「停車場」
-        elat = e.get("lat") or e["center"]["lat"]; elon = e.get("lon") or e["center"]["lon"]
+        elat = e.get("lat") or (e.get("center") or {}).get("lat")
+        elon = e.get("lon") or (e.get("center") or {}).get("lon")
+        if elat is None or elon is None:
+            continue  # 無座標元素跳過，不 crash（國外 relation 等）
         if kind == "toilet" and not _is_public_toilet(t, venues, elat, elon):
             continue  # 只列公廁：學校/福利社/私人專用廁所不列入
         rec = {"kind": kind, "name": t.get("name") or t.get("brand") or label,
@@ -653,6 +790,10 @@ def _osm(lat, lon, kind, radius, limit, els=None, venues=None):
                 lt="公有停車場" if pub else ("私人/民營停車場" if priv else "停車場（公私未標）")
                 rec.update(lot_type=lt, operator=op or None)
                 rec["parking_info_desc"]=f"🅿️ {lt}「{rec['name']}」"+(f"，{op}經營" if op else "")+("，收費" if t.get("fee")=="yes" else "，免費" if t.get("fee")=="no" else "")+(f"，共 {t['capacity']} 位" if t.get("capacity") else "")
+        if kind == "fuel":
+            rec.update(_fuel_info(t))
+            if rec["name"] == "加油站" and rec.get("brand"):
+                rec["name"] = rec["brand"] + "加油站"
         if kind == "convenience":
             disp, brand_zh, branch, addr = _store_name(t)
             rec["name"] = disp
@@ -665,11 +806,15 @@ def _osm(lat, lon, kind, radius, limit, els=None, venues=None):
             # 照列但明講需消費；超商/派出所/公園等對外開放的不加此註
             need_buy = (str(t.get("access") or "").lower() == "customers"
                         or "需消費" in vt)
+            if _is_public_agency(vt, vn, rec["name"]):
+                need_buy = False  # 公家機關不需消費（Ken 2026-12-30）
             if need_buy and "需消費" not in desc:
                 desc += "（需消費才能用）"; desc_en += " (paying customers only)"
             rec.update(public_toilet=True, venue_type=vt, venue_name=vn,
                        requires_purchase=bool(need_buy),
                        toilet_desc=desc, how_to_find=desc, desc_en=desc_en)
+            rec.update(_family_info(t, venues, elat, elon))
+            rec.update(_wheelchair_info(t, venues, elat, elon))
             if rec["name"] in ("廁所", "公廁", "公共廁所") and vn:
                 rec["name"] = vn + "廁所"
         out.append(rec)
@@ -699,6 +844,14 @@ def _city_of(lat, lon):
         if la0 <= lat <= la1 and lo0 <= lon <= lo1:
             return name
     return None  # 國外/框外：無 TDX，不預設城市
+
+def _lat_lon(q):
+    """lat/lon 參數，接受 lng 別名（國外座標測試 KeyError 根因：
+    API 只認 lon，lng 直接 q["lon"] 炸 502）。缺/壞回 None。"""
+    try:
+        return float(q["lat"][0]), float((q.get("lon") or q["lng"])[0])
+    except Exception:
+        return None
 
 # ---- TDX OnStreet 路邊停車：路段/格位/費率(計時計次)/收費時段/即時可用 ----
 def _records(data):
@@ -982,7 +1135,7 @@ def _tdx_offstreet(lat, lon, radius=1500):
     return lots, live
 
 
-def _nearby_api_raw(lat, lon, kind="toilet_parking", radius=1500, limit=5):
+def _nearby_api_raw(lat, lon, kind="toilet_parking", radius=1500, limit=5, family=False, wheelchair=False, fuel=None):
     if kind != "toilet_parking":
         if kind=="parking_space":
             try:
@@ -992,7 +1145,7 @@ def _nearby_api_raw(lat, lon, kind="toilet_parking", radius=1500, limit=5):
             if tres:
                 return {"source":"交通部 TDX 平臺（路邊停車路段/格位/費率）","data_source":"tdx","tdx_live":bool(tlive),
                         "tdx_debug":getattr(_tdx_onstreet,"debug",None),
-                        "note":"計時/計次與費率以 TDX 路段費率為準，格位編號/路名找位置，即時空位延遲1-5分鐘，現場告示為準",
+                        "note":"費率與編號以現場告示為準，即時空位延遲1-5分鐘",
                         "results":tres}
         if kind=="parking":
             # TDX 路外停車場優先：基本資料+即時剩餘以 CarParkID 對接；
@@ -1027,7 +1180,7 @@ def _nearby_api_raw(lat, lon, kind="toilet_parking", radius=1500, limit=5):
                 return {"source": "交通部 TDX 平臺（路外停車場基本資料+即時剩餘）",
                         "data_source": "tdx",
                         "tdx_live": live, "tdx_debug": None,
-                        "note": "即時空位延遲1-5分鐘，看updated_at，現場為準" if live else "停車場位置/費率資料，即時空位暫缺，現場為準",
+                        "note": "即時空位延遲1-5分鐘，現場為準" if live else "即時空位暫缺；建檔/社群資料，非即時狀態，現場為準",
                         "results": res[:limit]}
         if kind == "convenience":
             # Google 店名較新，額度內優先；失敗/額度滿降級 OSM
@@ -1035,15 +1188,24 @@ def _nearby_api_raw(lat, lon, kind="toilet_parking", radius=1500, limit=5):
             if gres:
                 return {"source": "Google Places", "data_source": "google",
                         "tdx_live": False, "tdx_debug": None,
-                        "note": "店名/地址資料來源：Google，現場為準",
+                        "note": "建檔/社群資料，非即時狀態，現場為準",
                         "results": gres}
         try:
-            res=_osm(lat, lon, kind, radius, limit)
+            res=_osm(lat, lon, kind, 3000 if kind == "fuel" else radius,
+                     limit*6 if (kind == "fuel" and fuel) else
+                     limit*4 if ((family or wheelchair) and kind == "toilet") else limit)
         except Exception:
             return {"source": "OpenStreetMap contributors, ODbL",
                     "data_source": "osm", "tdx_live": False, "tdx_debug": None,
                     "note": "地圖資料暫時查不到，請稍後再點一次", "results": []}
         live=False
+        if kind == "toilet" and (family or wheelchair):
+            if family: res = [x for x in res if x.get("family_friendly")]
+            if wheelchair: res = [x for x in res if x.get("wheelchair_accessible")]
+            res = res[:limit]
+        if kind == "fuel" and fuel:
+            key = "has_diesel" if fuel == "diesel" else "has_ethanol"
+            res = [x for x in res if x.get(key)][:limit]
         fixed = _correct_toilet_names(res, lat, lon, radius) \
             if kind == "toilet" else 0
         return {"source": "OpenStreetMap contributors, ODbL"
@@ -1072,7 +1234,7 @@ def _nearby_api_raw(lat, lon, kind="toilet_parking", radius=1500, limit=5):
         all_els = _overpass(q)
         t_els = [e for e in all_els if (e.get("tags") or {}).get("amenity") == "toilets"]
         p_els = [e for e in all_els if (e.get("tags") or {}).get("amenity") == "parking"]
-        toilets = _osm(lat, lon, "toilet", 1200, 8, els=t_els, venues=_venues_from(all_els))
+        toilets = _osm(lat, lon, "toilet", 1200, 20 if (family or wheelchair) else 8, els=t_els, venues=_venues_from(all_els))
         osm_parking = _osm(lat, lon, "parking", 1500, 80, els=p_els, venues=[])
         return toilets, osm_parking
     with ThreadPoolExecutor(max_workers=3) as ex:
@@ -1165,6 +1327,10 @@ def _nearby_api_raw(lat, lon, kind="toilet_parking", radius=1500, limit=5):
         t["park_score"] = ((2000 + min(avail, 50) * 10) if avail else (1000 if pk else 0)) \
             - (pk[0]["distance_m"] if pk else 300) - t["distance_m"] / 10
     toilets.sort(key=lambda x: -x["park_score"])
+    if family:
+        toilets = [x for x in toilets if x.get("family_friendly")]
+    if wheelchair:
+        toilets = [x for x in toilets if x.get("wheelchair_accessible")]
     out = toilets[:limit]
     for i, t in enumerate(out):
         t["role"] = "首選" if i == 0 else ("備案" if i == 1 else "其他")
@@ -1175,8 +1341,8 @@ def _nearby_api_raw(lat, lon, kind="toilet_parking", radius=1500, limit=5):
                            "osm+google" if names_fixed else
                            "osm+tdx" if live else "osm",
             "tdx_live": bool(live),
-            "note": "即時空位延遲1-5分鐘，看updated_at，現場為準；首選滿了直接去備案" if live
-                    else "停車為位置資料非即時空位；好停車=300m內有停車場，現場為準",
+            "note": "即時空位延遲1-5分鐘，現場為準；首選滿了去備案" if live
+                    else "好停車=300m內有停車場；建檔/社群資料，非即時狀態，現場為準",
             "sponsored": [], "results": out}
 
 
@@ -1208,7 +1374,7 @@ def _corrections():
 # never affect the query response. Salt: PARKPEE_STATS_SALT env var on
 # the service (set once at deploy, never in the repo); without it the
 # visitor hash is simply omitted.
-STAT_SOURCES = {"ken", "mira", "moru", "agensi", "github", "global", "直接"}
+STAT_SOURCES = {"ken", "mira", "moru", "agensi", "github", "global", "chalkboard", "english", "secondlife", "ellie", "data", "直接"}
 STAT_LANGS = {"zh", "en", "id", "vi", "th", "tl"}
 CITY_ZH = {"Taipei": "台北市", "NewTaipei": "新北市", "Taoyuan": "桃園市",
     "Taichung": "台中市", "Tainan": "台南市", "Kaohsiung": "高雄市",
@@ -1296,11 +1462,13 @@ def _fetch_stats_summary(token):
         return 502, None
 
 def stats_html(s):
-    kind_zh = {"toilet": "公廁", "toilet_parking": "好停車的公廁",
+    kind_zh = {"toilet": "公廁", "toilet_parking": "好停車的公廁", "fuel": "加油站",
                "parking_space": "停車位", "parking": "停車場",
                "convenience": "超商"}
     src_zh = {"ken": "Ken 粉專", "mira": "Mira 海巡", "moru": "Moru IG",
               "agensi": "Agensi", "github": "GitHub", "global": "Global 版",
+              "chalkboard": "國中", "english": "小小英文島",
+              "secondlife": "第二人生", "ellie": "Ellie", "data": "Data",
               "直接": "直接進站"}
     lang_zh = {"zh": "中文", "en": "英文", "id": "印尼文", "vi": "越南文",
                "th": "泰文", "tl": "菲律賓文", "unknown": "未標示"}
@@ -1347,8 +1515,22 @@ def stats_html(s):
 待處理回報：{s.get('reports_pending', 0)} 件。</p>
 </div>"""
 
-def nearby_api(lat, lon, kind="toilet_parking", radius=1500, limit=5):
-    data = _nearby_api_raw(lat, lon, kind, radius, limit)
+def nearby_api(lat, lon, kind="toilet_parking", radius=1500, limit=5, family=False, wheelchair=False, fuel=None):
+    data = _nearby_api_raw(lat, lon, kind, radius, limit, family=family, wheelchair=wheelchair, fuel=fuel)
+    if kind == "fuel" and fuel:
+        data["fuel_filter"] = fuel
+        if not (data.get("results") or []):
+            data["note"] = ("附近查不到有柴油標記的加油站，資料有限不代表現場沒有，可關掉篩選看全部"
+                            if fuel == "diesel" else
+                            "附近查不到有酒精汽油標記的加油站，資料有限不代表現場沒有，可關掉篩選看全部")
+    if family and kind in ("toilet", "toilet_parking"):
+        data["family_filter"] = True
+        if not (data.get("results") or []):
+            data["note"] = "附近查不到有親子標記的廁所，資料有限不代表現場沒有，可關掉親子篩選看全部"
+    if wheelchair and kind in ("toilet", "toilet_parking"):
+        data["wheelchair_filter"] = True
+        if not (data.get("results") or []):
+            data["note"] = "附近查不到有無障礙標記的廁所，資料有限不代表現場沒有，可關掉無障礙篩選看全部"
     try:
         corr = _corrections()
     except Exception:
@@ -1357,20 +1539,33 @@ def nearby_api(lat, lon, kind="toilet_parking", radius=1500, limit=5):
         return data
     kept, hidden = [], 0
     for x in data["results"]:
-        act = None
+        acts = []
         for c in corr:
             ck = c.get("kind")
             if not (ck == kind or (ck in ("toilet","toilet_parking")
                                    and kind in ("toilet","toilet_parking"))):
                 continue
             if _hav(x["lat"], x["lon"], c["lat"], c["lon"]) <= 30:
-                act = c; break
-        if act and act["action"] == "hide":
+                acts.append(c["action"])
+        if "hide" in acts:
             hidden += 1; continue
-        if act and act["action"] == "warn":
+        if "warn" in acts:
             x["report_warning"] = "⚠️ 有人回報這裡可能不開放/不存在，現場確認；若真的不能用，點下面回報錯誤"
             x["report_warning_en"] = "⚠️ Reported as possibly closed/private; check on site"
-        if act and act["action"] == "label_purchase":
+        agency = _is_public_agency(x.get("venue_type"), x.get("venue_name"),
+                                   x.get("name"))
+        if "clear_purchase" in acts or agency:
+            # 標示錯誤回報清除需消費；公家機關一律不需消費
+            x["requires_purchase"] = False
+            for k in ("toilet_desc","how_to_find"):
+                if x.get(k):
+                    x[k] = x[k].replace("（需消費才能用）","")\
+                        .replace("，消費的客人才能用，先消費再跟店員說","")
+            if x.get("desc_en"):
+                x["desc_en"] = x["desc_en"].replace(" (paying customers only)","")
+            if x.get("venue_type"):
+                x["venue_type"] = x["venue_type"].replace("（需消費）","")
+        elif "label_purchase" in acts:
             x["requires_purchase"] = True
             if x.get("toilet_desc") and "需消費" not in x["toilet_desc"]:
                 x["toilet_desc"] += "（需消費才能用）"
@@ -1384,13 +1579,15 @@ def nearby_api(lat, lon, kind="toilet_parking", radius=1500, limit=5):
 AI_PROMPT = ("你是「好停車的廁所」助手（park-and-pee，台灣）。使用者問附近廁所/停車/超商時，"
     "先取得他的位置（定位授權或地名轉經緯度），再呼叫這個公開API："
     + BASE + "/api/nearby?lat={lat}&lon={lon}&kind=toilet_parking&limit=5"
-    "（kind五選項：toilet=公廁、toilet_parking=好停車的公廁、parking_space=停車位（路邊/單格）、"
+    "（kind六選項：toilet=公廁、toilet_parking=好停車的公廁、parking_space=停車位（路邊/單格）、fuel=加油站（加 &fuel=diesel 只回有柴油標記者、&fuel=ethanol 酒精汽油；未標記是未建檔不代表沒賣，查不到老實說資料有限）、"
     "廁所只列對外開放的公廁，學校/福利社/私人專用廁所已排除，不要另外推薦這類廁所；"
     "parking=停車場（場站）、convenience=超商；依使用者要找的選 kind）。回覆首選與備案：名稱、距離、好停車標籤、"
     "這是什麼樣的廁所（toilet_desc：全家/加油站/警局/公廁及怎麼找）、停車離廁所多遠"
     "（parking_desc：最近停車場名稱 nearest_parking_name、離廁所 parking_to_toilet_m 公尺、走路 parking_walk_min 分鐘；"
     "最近路邊停車位離廁所 nearest_space_m 公尺）、即時空位與更新時間（live_vacancy/updated_at）、導航連結 navigate_drive。"
     "停車位講編號 space_no、位置 location_desc/street、計時或計次 fare_type 與費率 fare_desc、收費時段 charge_time（TDX 路邊資料；沒編號就用路名+導航座標找，parking_info_desc 照講）；停車場講公有/私人 lot_type、名稱、即時剩餘 available_spaces/total_spaces、費率 fare（有才講）；超商一定要講品牌＋分店名（name 已含，如 7-ELEVEN 新球庭店、全家便利商店 高雄樂活店；branch/address 有就一併講，不要只說 7-ELEVEN 或全家）。標示來源（OpenStreetMap ODbL；店名/場所名稱：Google Places；即時空位：交通部 TDX 平臺），提醒現場為準。"
+    "使用者帶小孩/要親子廁所/尿布台時，kind=toilet 或 toilet_parking 加 &family=1，只回 OSM 有標記親子設施者；family_friendly=true 講 family_features，null 是未建檔不要說沒有，查不到要老實說資料有限不代表現場沒有。"
+    "使用者需要無障礙/身障廁所時，kind=toilet 或 toilet_parking 加 &wheelchair=1，只回 OSM 有標記無障礙者；wheelchair_accessible=true 講 wheelchair_desc，null 是未建檔不要說沒有，查不到要老實說資料有限不代表現場沒有（台灣公廁多數應有無障礙設施）。"
     "requires_purchase=true 是需消費才能用的廁所，必須明講需消費；派出所/超商/公園/加油站是對外開放的。report_warning 有就提醒可能不開放。""用使用者語言回覆（中文/English/Bahasa Indonesia/Tiếng Việt/ไทย/Filipino）。")
 
 def openapi_doc():
@@ -1405,16 +1602,25 @@ def openapi_doc():
                 {"name": "lat", "in": "query", "required": True, "schema": {"type": "number"}},
                 {"name": "lon", "in": "query", "required": True, "schema": {"type": "number"}},
                 {"name": "kind", "in": "query", "schema": {"type": "string",
-                    "enum": ["toilet", "toilet_parking", "parking_space", "parking", "convenience"], "default": "toilet_parking"}},
-                {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 5}}],
+                    "enum": ["toilet", "toilet_parking", "parking_space", "parking", "convenience", "fuel"], "default": "toilet_parking"}},
+                {"name": "fuel", "in": "query", "schema": {"type": "string",
+                    "enum": ["diesel", "ethanol"]},
+                 "description": "kind=fuel only: diesel/ethanol = only stations OSM-tagged as selling it; unrecorded excluded, absence in data does not mean not sold on site"},
+                {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 5}},
+                {"name": "family", "in": "query", "schema": {"type": "string",
+                    "enum": ["0", "1"], "default": "0"},
+                 "description": "1 = only toilets with OSM-tagged family toilet / baby changing table (kind toilet or toilet_parking); unrecorded places are excluded, absence in data does not mean absence on site"},
+                {"name": "wheelchair", "in": "query", "schema": {"type": "string",
+                    "enum": ["0", "1"], "default": "0"},
+                 "description": "1 = only toilets with OSM-tagged wheelchair accessibility (kind toilet or toilet_parking); unrecorded places are excluded, absence in data does not mean absence on site"}],
             "responses": {"200": {"description": "Ranked results with distance, park label, live vacancy, navigation links"}}}},
         "/api/report": {"post": {
             "operationId": "reportError",
-            "summary": "Report a wrong result (not exist / not open / private / requires purchase / name or parking wrong). Stored on Oracle, auto-correction overlay applies.",
+            "summary": "Report a wrong result (not exist / not open / private / requires purchase / no purchase needed (wrong label) / name or parking wrong). Stored on Oracle, auto-correction overlay applies.",
             "requestBody": {"required": True, "content": {"application/json": {"schema": {
                 "type": "object", "required": ["kind","reason","lat","lon"],
                 "properties": {"kind": {"type":"string"}, "reason": {"type":"string",
-                    "enum":["not_exist","not_open","private_school","requires_purchase","name_wrong","parking_wrong","other"]},
+                    "enum":["not_exist","not_open","private_school","requires_purchase","no_purchase_needed","name_wrong","parking_wrong","other"]},
                     "name": {"type":"string"}, "lat": {"type":"number"}, "lon": {"type":"number"},
                     "note": {"type":"string"}}}}}},
             "responses": {"200": {"description": "Report received, auto-correction action"}}}}}}
@@ -2027,9 +2233,9 @@ OG_PNG_B64 = (
 MOBILE_HTML = """<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>好停車的廁所 park-and-pee</title>
-<meta name="description" content="免費找附近公廁、好停車的廁所、停車位、停車場、超商，即時空位＋回報修正。">
+<meta name="description" content="找附近公廁、好停車的廁所、停車位、停車場、超商，即時空位＋回報修正。">
 <meta property="og:title" content="好停車的廁所 park-and-pee｜找廁所也要好停車">
-<meta property="og:description" content="免費找附近公廁、好停車的廁所、停車位、停車場、超商，即時空位＋回報修正。">
+<meta property="og:description" content="找附近公廁、好停車的廁所、停車位、停車場、超商，即時空位＋回報修正。">
 <meta property="og:type" content="website">
 <meta property="og:url" content="__BASE__/">
 <meta property="og:image" content="__BASE__/og.png">
@@ -2037,8 +2243,10 @@ MOBILE_HTML = """<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="好停車的廁所 park-and-pee｜找廁所也要好停車">
-<meta name="twitter:description" content="免費找附近公廁、好停車的廁所、停車位、停車場、超商，即時空位＋回報修正。">
+<meta name="twitter:description" content="找附近公廁、好停車的廁所、停車位、停車場、超商，即時空位＋回報修正。">
 <meta name="twitter:image" content="__BASE__/og.png">
+<link rel="canonical" href="__BASE__/">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"好停車的廁所 park-and-pee","url":"__BASE__/","applicationCategory":"TravelApplication","operatingSystem":"Web","inLanguage":["zh-Hant","en","id","vi","th","tl"],"description":"找附近公廁、好停車的廁所、停車位、停車場、超商，即時空位＋回報修正。"}</script>
 <style>
 *{box-sizing:border-box}body{font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;
 margin:0;background:#fff7ed;color:#1f2937}
@@ -2054,13 +2262,30 @@ padding:7px 14px;border-radius:999px;font-size:16px}
 padding:10px 16px;border-radius:999px;cursor:pointer}
 .langs button.on{background:#f97316;border-color:#f97316;color:#fff}
 .pick{font-size:22px;font-weight:800;margin:0 0 12px}
-.kinds{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin:0 0 16px}
+.kinds{display:grid;grid-template-columns:repeat(12,1fr);gap:10px;margin:0 0 16px}
 .kind{border:3px solid transparent;background:#fff;border-radius:24px;padding:16px 4px 12px;
 cursor:pointer;box-shadow:0 2px 10px #00000014;font-family:inherit;min-height:104px}
-.kind.wide{grid-column:span 3}.kind.narrow{grid-column:span 2}
+.kind.wide{grid-column:span 6}.kind.narrow{grid-column:span 3}
 .kind .e{font-size:40px;line-height:1.2;display:block}
 .kind b{font-size:19px;line-height:1.35;display:block;margin-top:4px;color:#1f2937}
 .kind.on{border-color:#f97316;background:#ffedd5}
+.fam{width:100%;margin:0 0 14px;background:#fff;color:#9d174d;border:3px solid #f9a8d4;
+border-radius:24px;cursor:pointer;font-size:22px;font-weight:800;padding:18px;
+font-family:inherit}
+.fam.on{background:#fdf2f8;border-color:#db2777;box-shadow:0 4px 14px #db277755}
+.fuelrow{display:none;gap:10px;margin:0 0 14px}
+.fuelrow.show{display:flex}
+.fuelrow button{flex:1;background:#fff;color:#92400e;border:3px solid #fcd34d;
+border-radius:24px;cursor:pointer;font-size:20px;font-weight:800;padding:16px 4px;
+font-family:inherit}
+.fuelrow button.on{background:#fffbeb;border-color:#d97706;box-shadow:0 4px 14px #d9770655}
+.fuelbadge{display:inline-block;background:#fffbeb;color:#92400e;border:2px solid #fcd34d;
+font-weight:800;font-size:17px;padding:6px 14px;border-radius:999px;margin-top:10px}
+.fam.wc{color:#1d4ed8;border-color:#93c5fd}
+.fam.wc.on{background:#eff6ff;border-color:#2563eb;box-shadow:0 4px 14px #2563eb55}
+.wcbadge{display:inline-block;background:#eff6ff;color:#1d4ed8;border:2px solid #93c5fd;border-radius:999px;padding:4px 12px;font-weight:800;margin:6px 6px 0 0}
+.fambadge{display:inline-block;background:#fdf2f8;color:#9d174d;border:2px solid #f9a8d4;
+font-weight:800;font-size:17px;padding:6px 14px;border-radius:999px;margin-top:10px}
 .big{width:100%;background:#22c55e;color:#fff;border:0;border-radius:24px;cursor:pointer;
 font-size:26px;font-weight:800;padding:24px 18px;box-shadow:0 6px 18px #22c55e55;font-family:inherit}
 .big:active{transform:scale(.98)}
@@ -2106,6 +2331,7 @@ display:flex;align-items:center;justify-content:center}
 .ai b{display:block;font-size:24px;line-height:1.3}.ai small{font-size:16px;opacity:.92}
 .ai .go{margin-left:auto;font-size:18px;font-weight:800;background:#fff;color:#1f2937;
 padding:10px 13px;border-radius:999px;white-space:nowrap}
+.global{background:#0f766e;margin-top:14px}
 .foot{margin-top:22px}
 @media(max-width:420px){.hero{font-size:64px}h1{font-size:30px}.kind b{font-size:16px}
 .kind .e{font-size:34px}.kind{min-height:96px}.ai .go{display:none}}
@@ -2114,7 +2340,7 @@ padding:10px 13px;border-radius:999px;white-space:nowrap}
 <div class="hero">🚻🅿️</div>
 <h1 id="title">好停車的廁所</h1>
 <p class="sub" id="sub">急著找廁所，又怕沒地方停車？<br>點一下，馬上告訴你去哪</p>
-<div class="badges"><span>✅ 免費</span><span>✅ 不用下載</span><span>✅ 即時空位</span></div>
+<div class="badges"><span>✅ 打開就能用</span><span>✅ 不用下載</span><span>✅ 即時空位</span></div>
 <div class="langs" id="langs">
 <button data-lang="zh" class="on">中文</button><button data-lang="en">English</button>
 <button data-lang="id">Indonesia</button><button data-lang="vi">Tiếng Việt</button>
@@ -2126,7 +2352,11 @@ padding:10px 13px;border-radius:999px;white-space:nowrap}
 <button class="kind narrow" data-k="parking_space"><span class="e">🚗</span><b id="k3">停車位</b></button>
 <button class="kind narrow" data-k="parking"><span class="e">🅿️</span><b id="k4">停車場</b></button>
 <button class="kind narrow" data-k="convenience"><span class="e">🏪</span><b id="k5">超商</b></button>
+<button class="kind narrow" data-k="fuel"><span class="e">⛽</span><b id="k6">加油站</b></button>
 </div>
+<div class="fuelrow" id="fuelRow"><button data-fuel="" class="on" id="fAll">全部</button><button data-fuel="diesel" id="fDiesel">🛢️ 有柴油</button></div>
+<button class="fam" id="famBtn" aria-pressed="false">👶 <span id="famT">親子廁所／尿布台</span></button>
+<button class="fam wc" id="wcBtn" aria-pressed="false">♿ <span id="wcT">無障礙廁所</span></button>
 <button class="big" id="go">📍 用我現在的位置找</button>
 <p class="hint" id="hint">點了會問你要不要分享位置，按「允許」就好</p>
 <div class="rbanner" id="rbanner">⚠️ 查到的資料有錯？查詢後每張卡片最下面都有紅色「回報錯誤」鍵，點它就會自動修正</div>
@@ -2134,13 +2364,17 @@ padding:10px 13px;border-radius:999px;white-space:nowrap}
 <a class="ai" href="/ai"><span class="ico">🤖</span>
 <span><b id="aiT">用 AI 問更快</b><small id="aiS">ChatGPT / Claude / Gemini 一鍵載入</small></span>
 <span class="go">點我 ›</span></a>
-<p class="small foot">資料：© OpenStreetMap contributors (ODbL)；店名/場所名稱：Google Places；即時空位：交通部 TDX 平臺，延遲1-5分鐘，現場為準。<br>
-<a href="https://github.com/fujiken7767-maker/park-and-pee" style="color:#0369a1">GitHub 免費下載</a>；資料有錯，點卡片上的「回報錯誤」就會自動修正。<br>
+<a class="ai global" href="https://global.amrie.tw/?src=tw"><span class="ico">✈️</span>
+<span><b id="globalT">要出國旅遊嗎？</b><small id="globalS">我們有全球版，點我去看</small></span>
+<span class="go">›</span></a>
+<p class="small foot">資料：© OpenStreetMap contributors (ODbL)；店名/場所名稱：Google Places；即時空位：交通部 TDX 平臺，延遲1-5分鐘，現場為準。<br><span id="dataNote">建檔/社群資料，非即時狀態，現場為準</span><br>
+<a href="https://github.com/fujiken7767-maker/park-and-pee" style="color:#0369a1">GitHub 下載</a>；資料有錯，點卡片上的「回報錯誤」就會自動修正。<br>
+<a href="/seo" style="color:#0369a1">找廁所：各區附近公廁整理</a><br>
 <span id="biz">業務合作</span>：<a href="mailto:airi@amrie.tw" style="color:#0369a1">airi@amrie.tw</a><br>
 <span id="privacy">為改善服務與統計使用情形，會記錄查詢類型、概略地區與來源，不記錄個人身分。</span></p>
 </div>
 <script>
-let kind='toilet_parking',pos=null,cur='zh',lastRes=[],selReason={};
+let kind='toilet_parking',pos=null,cur='zh',lastRes=[],selReason={},family=false,wheelchair=false,fuelSel='';
 const SRC=new URLSearchParams(location.search).get('src')||'';
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function toggleReport(i){document.getElementById('rb'+i).classList.toggle('open')}
@@ -2156,12 +2390,12 @@ async function sendReport(i,btn){const x=lastRes[i],t=L();
   if(r.ok&&d.ok)btn.style.display='none';else btn.disabled=false;
  }catch(e){document.getElementById('rd'+i).textContent=t.rfail;btn.disabled=false}}
 const T={
-zh:{title:'好停車的廁所',sub:'急著找廁所，又怕沒地方停車？<br>點一下，馬上告訴你去哪',pick:'👇 你要找什麼？點它',k1:'公廁',k2:'好停車的公廁',k3:'停車位',k4:'停車場',k5:'超商',cap:'個車位',go:'📍 用我現在的位置找',hint:'點了會問你要不要分享位置，按「允許」就好',wait:'📍 定位中…',load:'🔍 查詢中…',first:'⭐ 首選',backup:'備案',other:'其他',drive:'🚗 開車導航',walk:'🚶 走路導航',spaces:'即時空位',upd:'更新',lot:'停車場',err:'😢 定位失敗<br>請允許分享位置，再點一次',report:'⚠️ 資料有錯？回報錯誤',rq:'哪裡錯了？點一個',rsend:'送出回報',rnote:'補充說明（可不填）',rdone:'✅ 回報已送到 Airi，系統會自動修正，謝謝你！',rfail:'😢 回報送不出去，請稍後再試',buy:'🍽️ 需消費才能用',reasons:{not_exist:'不存在',not_open:'不開放/進不去',private_school:'學校/私人專用',requires_purchase:'需消費才可用',name_wrong:'店名/名稱錯誤',parking_wrong:'停車資訊錯誤',other:'其他錯誤'},rbanner:'⚠️ 查到的資料有錯？查詢後每張卡片最下面都有紅色「回報錯誤」鍵，點它就會自動修正',aiT:'用 AI 問更快',aiS:'ChatGPT / Claude / Gemini 一鍵載入',biz:'業務合作',privacy:'為改善服務與統計使用情形，會記錄查詢類型、概略地區與來源，不記錄個人身分。'},
-en:{title:'Toilets with Easy Parking',sub:'Need a toilet but worried about parking?<br>One tap tells you where to go',pick:'👇 What are you looking for?',k1:'Public Toilet',k2:'Public Toilet + Parking',k3:'Parking Space',k4:'Parking Lot',k5:'Store',cap:'spaces',go:'📍 Find near me',hint:'Tap Allow when asked to share your location',wait:'📍 Locating…',load:'🔍 Searching…',first:'⭐ Best',backup:'Backup',other:'More',drive:'🚗 Drive',walk:'🚶 Walk',spaces:'Live spaces',upd:'Updated',lot:'parking',err:'😢 Location failed<br>Please allow location and tap again',report:'⚠️ Wrong info? Report it',rq:'What is wrong? Tap one',rsend:'Send report',rnote:'Note (optional)',rdone:'✅ Report sent to Airi; auto-fix will apply. Thank you!',rfail:'😢 Report failed, try again later',buy:'🍽️ Paying customers only',reasons:{not_exist:'Does not exist',not_open:'Closed / cannot enter',private_school:'School / private only',requires_purchase:'Purchase required',name_wrong:'Wrong name',parking_wrong:'Wrong parking info',other:'Other'},rbanner:'⚠️ Wrong info? After searching, every card has a red Report button at the bottom — tap it to auto-fix',aiT:'Ask AI instead',aiS:'One-tap load for ChatGPT / Claude / Gemini',biz:'Business inquiries',privacy:'To improve the service and count usage, we record query type, rough area and source — never your identity.'},
-id:{title:'Toilet Mudah Parkir',sub:'Butuh toilet tapi khawatir parkir?<br>Satu ketukan, langsung tahu ke mana',pick:'👇 Mau cari apa? Ketuk',k1:'Toilet Umum',k2:'Toilet Umum + Parkir',k3:'Petak Parkir',k4:'Area Parkir',k5:'Minimarket',cap:'petak',go:'📍 Cari di dekat saya',hint:'Ketuk Izinkan saat diminta berbagi lokasi',wait:'📍 Mencari lokasi…',load:'🔍 Mencari…',first:'⭐ Terbaik',backup:'Cadangan',other:'Lainnya',drive:'🚗 Navigasi mobil',walk:'🚶 Jalan kaki',spaces:'Tempat kosong',upd:'Diperbarui',lot:'parkir',err:'😢 Lokasi gagal<br>Izinkan lokasi lalu ketuk lagi',report:'⚠️ Info salah? Laporkan',rq:'Apa yang salah? Ketuk satu',rsend:'Kirim laporan',rnote:'Catatan (opsional)',rdone:'✅ Laporan terkirim ke Airi, akan diperbaiki otomatis. Terima kasih!',rfail:'😢 Gagal terkirim, coba lagi nanti',buy:'🍽️ Khusus pembeli',reasons:{not_exist:'Tidak ada',not_open:'Tutup / tidak bisa masuk',private_school:'Sekolah / khusus pribadi',requires_purchase:'Harus membeli',name_wrong:'Nama salah',parking_wrong:'Info parkir salah',other:'Lainnya'},rbanner:'⚠️ Info salah? Setelah mencari, setiap kartu punya tombol merah Laporkan di bawah — ketuk untuk perbaikan otomatis',aiT:'Tanya AI lebih cepat',aiS:'ChatGPT / Claude / Gemini satu ketukan',biz:'Kemitraan bisnis',privacy:'Untuk meningkatkan layanan dan menghitung penggunaan, kami mencatat jenis pencarian, area kasar dan sumber — bukan identitas Anda.'},
-vi:{title:'Nhà vệ sinh dễ đậu xe',sub:'Cần nhà vệ sinh nhưng lo chỗ đậu?<br>Chạm một cái, biết ngay đi đâu',pick:'👇 Bạn tìm gì? Chạm vào',k1:'WC công cộng',k2:'WC công cộng + Đậu xe',k3:'Chỗ đậu xe',k4:'Bãi đậu xe',k5:'Cửa hàng',cap:'chỗ',go:'📍 Tìm gần tôi',hint:'Chạm Cho phép khi được hỏi chia sẻ vị trí',wait:'📍 Đang định vị…',load:'🔍 Đang tìm…',first:'⭐ Tốt nhất',backup:'Dự phòng',other:'Khác',drive:'🚗 Lái xe',walk:'🚶 Đi bộ',spaces:'Chỗ trống',upd:'Cập nhật',lot:'bãi xe',err:'😢 Định vị thất bại<br>Hãy cho phép vị trí rồi chạm lại',report:'⚠️ Thông tin sai? Báo lỗi',rq:'Sai ở đâu? Chạm một mục',rsend:'Gửi báo cáo',rnote:'Ghi chú (không bắt buộc)',rdone:'✅ Đã gửi cho Airi, hệ thống sẽ tự sửa. Cảm ơn bạn!',rfail:'😢 Gửi thất bại, thử lại sau',buy:'🍽️ Chỉ khách mua hàng',reasons:{not_exist:'Không tồn tại',not_open:'Đóng cửa / không vào được',private_school:'Trường học / riêng tư',requires_purchase:'Phải mua hàng',name_wrong:'Tên sai',parking_wrong:'Thông tin đậu xe sai',other:'Khác'},rbanner:'⚠️ Thông tin sai? Sau khi tìm, mỗi thẻ có nút đỏ Báo lỗi ở dưới — chạm để tự sửa',aiT:'Hỏi AI nhanh hơn',aiS:'ChatGPT / Claude / Gemini một chạm',biz:'Hợp tác kinh doanh',privacy:'Để cải thiện dịch vụ và thống kê lượt dùng, chúng tôi ghi loại tìm kiếm, khu vực gần đúng và nguồn — không ghi danh tính.'},
-th:{title:'ห้องน้ำจอดง่าย',sub:'ปวดห้องน้ำแต่กลัวไม่มีที่จอด?<br>แตะครั้งเดียว รู้เลยไปไหน',pick:'👇 หาอะไรอยู่? แตะเลย',k1:'ห้องน้ำสาธารณะ',k2:'ห้องน้ำสาธารณะจอดง่าย',k3:'ช่องจอด',k4:'ลานจอด',k5:'ร้านสะดวกซื้อ',cap:'ช่อง',go:'📍 ค้นหาใกล้ฉัน',hint:'แตะ อนุญาต เมื่อถามแชร์ตำแหน่ง',wait:'📍 กำลังระบุตำแหน่ง…',load:'🔍 กำลังค้นหา…',first:'⭐ ดีที่สุด',backup:'สำรอง',other:'อื่น ๆ',drive:'🚗 ขับรถ',walk:'🚶 เดิน',spaces:'ที่ว่าง',upd:'อัปเดต',lot:'ที่จอด',err:'😢 ระบุตำแหน่งไม่สำเร็จ<br>โปรดอนุญาตแล้วแตะอีกครั้ง',report:'⚠️ ข้อมูลผิด? แจ้งเลย',rq:'ผิดตรงไหน? แตะหนึ่งข้อ',rsend:'ส่งรายงาน',rnote:'หมายเหตุ (ไม่บังคับ)',rdone:'✅ ส่งให้ Airi แล้ว ระบบจะแก้ไขอัตโนมัติ ขอบคุณ!',rfail:'😢 ส่งไม่สำเร็จ ลองใหม่ภายหลัง',buy:'🍽️ เฉพาะลูกค้าที่ซื้อ',reasons:{not_exist:'ไม่มีอยู่จริง',not_open:'ปิด / เข้าไม่ได้',private_school:'โรงเรียน / ส่วนตัว',requires_purchase:'ต้องซื้อก่อน',name_wrong:'ชื่อผิด',parking_wrong:'ข้อมูลที่จอดผิด',other:'อื่น ๆ'},rbanner:'⚠️ ข้อมูลผิด? หลังค้นหา ทุกการ์ดมีปุ่มสีแดงแจ้งข้อผิดพลาดด้านล่าง แตะเพื่อแก้ไขอัตโนมัติ',aiT:'ถาม AI เร็วกว่า',aiS:'ChatGPT / Claude / Gemini แตะเดียว',biz:'ติดต่อธุรกิจ',privacy:'เพื่อปรับปรุงบริการและนับการใช้งาน เราบันทึกประเภทการค้นหา พื้นที่โดยประมาณและแหล่งที่มา ไม่บันทึกตัวตนของคุณ'},
-tl:{title:'CR na Madaling Paradahan',sub:'Kailangan ng CR pero takot walang parking?<br>Isang tap, alam mo agad saan pupunta',pick:'👇 Ano ang hanap mo? I-tap',k1:'Public CR',k2:'Public CR + Parking',k3:'Parking Space',k4:'Parking Lot',k5:'Tindahan',cap:'puwesto',go:'📍 Hanapin malapit sa akin',hint:'I-tap ang Allow kapag humingi ng lokasyon',wait:'📍 Hinahanap ang lokasyon…',load:'🔍 Naghahanap…',first:'⭐ Pinakamahusay',backup:'Backup',other:'Iba pa',drive:'🚗 Magmaneho',walk:'🚶 Maglakad',spaces:'Bakanteng puwesto',upd:'Na-update',lot:'parking',err:'😢 Nabigo ang lokasyon<br>Payagan ang lokasyon at i-tap ulit',report:'⚠️ Mali ang info? I-report',rq:'Ano ang mali? I-tap ang isa',rsend:'Ipadala ang report',rnote:'Note (opsyonal)',rdone:'✅ Naipadala kay Airi; awtomatikong aayusin. Salamat!',rfail:'😢 Hindi naipadala, subukan ulit',buy:'🍽️ Para sa bumibili lang',reasons:{not_exist:'Wala ito',not_open:'Sarado / hindi makapasok',private_school:'Paaralan / pribado lang',requires_purchase:'Kailangang bumili',name_wrong:'Maling pangalan',parking_wrong:'Maling parking info',other:'Iba pa'},rbanner:'⚠️ Mali ang info? Pagkatapos maghanap, bawat card ay may pulang Report button sa ibaba — i-tap para awtomatikong ayusin',aiT:'Magtanong sa AI',aiS:'ChatGPT / Claude / Gemini isang tap',biz:'Para sa business inquiries',privacy:'Para mapabuti ang serbisyo at mabilang ang paggamit, nire-record namin ang uri ng hanap, tinatayang lugar at source — hindi ang iyong pagkakakilanlan.'}};
+zh:{title:'好停車的廁所',sub:'急著找廁所，又怕沒地方停車？<br>點一下，馬上告訴你去哪',pick:'👇 你要找什麼？點它',k1:'公廁',k2:'好停車的公廁',k3:'停車位',k4:'停車場',k5:'超商',k6:'加油站',fAll:'全部',fDiesel:'🛢️ 有柴油',fuelNone:'附近查不到有油品標記的加油站，資料有限不代表現場沒有，可關掉篩選看全部',cap:'個車位',go:'📍 用我現在的位置找',hint:'點了會問你要不要分享位置，按「允許」就好',wait:'📍 定位中…',load:'🔍 查詢中…',first:'⭐ 首選',backup:'備案',other:'其他',drive:'🚗 開車導航',walk:'🚶 走路導航',spaces:'即時空位',upd:'更新',lot:'停車場',err:'😢 定位失敗<br>請允許分享位置，再點一次',report:'⚠️ 資料有錯？回報錯誤',rq:'哪裡錯了？點一個',rsend:'送出回報',rnote:'補充說明（可不填）',rdone:'✅ 回報已送到客服，系統會自動修正，謝謝你！',rfail:'😢 回報送不出去，請稍後再試',buy:'🍽️ 需消費才能用',fam:'親子廁所／尿布台',famYes:'👶 有親子設施',wc:'無障礙廁所',wcYes:'♿ 有無障礙廁所',wcNone:'附近查不到有無障礙標記的廁所，資料有限不代表現場沒有，可關掉無障礙篩選看全部',famNone:'附近查不到有親子標記的廁所，資料有限不代表現場沒有，可關掉親子篩選看全部',dataNote:'建檔/社群資料，非即時狀態，現場為準',reasons:{not_exist:'不存在',not_open:'不開放/進不去',private_school:'學校/私人專用',requires_purchase:'需消費才可用',no_purchase_needed:'不需消費/標示錯誤',name_wrong:'店名/名稱錯誤',parking_wrong:'停車資訊錯誤',other:'其他錯誤'},rbanner:'⚠️ 查到的資料有錯？查詢後每張卡片最下面都有紅色「回報錯誤」鍵，點它就會自動修正',aiT:'用 AI 問更快',aiS:'ChatGPT / Claude / Gemini 一鍵載入',globalT:'要出國旅遊嗎？',globalS:'我們有全球版，點我去看',biz:'業務合作',privacy:'為改善服務與統計使用情形，會記錄查詢類型、概略地區與來源，不記錄個人身分。'},
+en:{title:'Toilets with Easy Parking',sub:'Need a toilet but worried about parking?<br>One tap tells you where to go',pick:'👇 What are you looking for?',k1:'Public Toilet',k2:'Public Toilet + Parking',k3:'Parking Space',k4:'Parking Lot',k5:'Store',k6:'Gas Station',fAll:'All',fDiesel:'🛢️ Diesel',fuelNone:'No fuel-marked gas stations found nearby — data is limited, so that does not mean none on site. Turn off the filter to see all',cap:'spaces',go:'📍 Find near me',hint:'Tap Allow when asked to share your location',wait:'📍 Locating…',load:'🔍 Searching…',first:'⭐ Best',backup:'Backup',other:'More',drive:'🚗 Drive',walk:'🚶 Walk',spaces:'Live spaces',upd:'Updated',lot:'parking',err:'😢 Location failed<br>Please allow location and tap again',report:'⚠️ Wrong info? Report it',rq:'What is wrong? Tap one',rsend:'Send report',rnote:'Note (optional)',rdone:'✅ Report sent to customer support; auto-fix will apply. Thank you!',rfail:'😢 Report failed, try again later',buy:'🍽️ Paying customers only',fam:'Family toilet / baby changing',famYes:'👶 Family facilities',wc:'Wheelchair-accessible toilet',wcYes:'♿ Wheelchair-accessible',wcNone:'No accessibility-marked toilets found nearby — data is limited, so that does not mean none on site. Turn off the accessibility filter to see all',famNone:'No family-marked toilets found nearby — data is limited, so that does not mean none on site. Turn off the family filter to see all',dataNote:'Listed/community data, not live status — check on site',reasons:{not_exist:'Does not exist',not_open:'Closed / cannot enter',private_school:'School / private only',requires_purchase:'Purchase required',no_purchase_needed:'No purchase needed / wrong label',name_wrong:'Wrong name',parking_wrong:'Wrong parking info',other:'Other'},rbanner:'⚠️ Wrong info? After searching, every card has a red Report button at the bottom — tap it to auto-fix',aiT:'Ask AI instead',aiS:'One-tap load for ChatGPT / Claude / Gemini',globalT:'Traveling abroad?',globalS:'Try our Global version',biz:'Business inquiries',privacy:'To improve the service and count usage, we record query type, rough area and source — never your identity.'},
+id:{title:'Toilet Mudah Parkir',sub:'Butuh toilet tapi khawatir parkir?<br>Satu ketukan, langsung tahu ke mana',pick:'👇 Mau cari apa? Ketuk',k1:'Toilet Umum',k2:'Toilet Umum + Parkir',k3:'Petak Parkir',k4:'Area Parkir',k5:'Minimarket',k6:'SPBU',fAll:'Semua',fDiesel:'🛢️ Solar/Diesel',fuelNone:'Tidak ada SPBU bertanda bahan bakar di dekat sini — data terbatas, bukan berarti tidak ada. Matikan filter untuk melihat semua',cap:'petak',go:'📍 Cari di dekat saya',hint:'Ketuk Izinkan saat diminta berbagi lokasi',wait:'📍 Mencari lokasi…',load:'🔍 Mencari…',first:'⭐ Terbaik',backup:'Cadangan',other:'Lainnya',drive:'🚗 Navigasi mobil',walk:'🚶 Jalan kaki',spaces:'Tempat kosong',upd:'Diperbarui',lot:'parkir',err:'😢 Lokasi gagal<br>Izinkan lokasi lalu ketuk lagi',report:'⚠️ Info salah? Laporkan',rq:'Apa yang salah? Ketuk satu',rsend:'Kirim laporan',rnote:'Catatan (opsional)',rdone:'✅ Laporan terkirim ke layanan pelanggan, akan diperbaiki otomatis. Terima kasih!',rfail:'😢 Gagal terkirim, coba lagi nanti',buy:'🍽️ Khusus pembeli',fam:'Toilet keluarga / meja ganti bayi',famYes:'👶 Fasilitas keluarga',wc:'Toilet akses kursi roda',wcYes:'♿ Akses kursi roda',wcNone:'Tidak ada toilet bertanda aksesibilitas di dekat sini — data terbatas, bukan berarti tidak ada di lokasi. Matikan filter aksesibilitas untuk melihat semua',famNone:'Tidak ada toilet bertanda keluarga di dekat sini — data terbatas, bukan berarti tidak ada di lokasi. Matikan filter keluarga untuk melihat semua',dataNote:'Data tercatat/komunitas, bukan status langsung — cek di lokasi',reasons:{not_exist:'Tidak ada',not_open:'Tutup / tidak bisa masuk',private_school:'Sekolah / khusus pribadi',requires_purchase:'Harus membeli',no_purchase_needed:'Tidak perlu membeli / label salah',name_wrong:'Nama salah',parking_wrong:'Info parkir salah',other:'Lainnya'},rbanner:'⚠️ Info salah? Setelah mencari, setiap kartu punya tombol merah Laporkan di bawah — ketuk untuk perbaikan otomatis',aiT:'Tanya AI lebih cepat',aiS:'ChatGPT / Claude / Gemini satu ketukan',globalT:'Mau bepergian ke luar negeri?',globalS:'Kami punya versi Global',biz:'Kemitraan bisnis',privacy:'Untuk meningkatkan layanan dan menghitung penggunaan, kami mencatat jenis pencarian, area kasar dan sumber — bukan identitas Anda.'},
+vi:{title:'Nhà vệ sinh dễ đậu xe',sub:'Cần nhà vệ sinh nhưng lo chỗ đậu?<br>Chạm một cái, biết ngay đi đâu',pick:'👇 Bạn tìm gì? Chạm vào',k1:'WC công cộng',k2:'WC công cộng + Đậu xe',k3:'Chỗ đậu xe',k4:'Bãi đậu xe',k5:'Cửa hàng',k6:'Trạm xăng',fAll:'Tất cả',fDiesel:'🛢️ Dầu diesel',fuelNone:'Không tìm thấy trạm xăng có nhãn nhiên liệu gần đây — dữ liệu hạn chế, không có nghĩa là tại chỗ không có. Tắt lọc để xem tất cả',cap:'chỗ',go:'📍 Tìm gần tôi',hint:'Chạm Cho phép khi được hỏi chia sẻ vị trí',wait:'📍 Đang định vị…',load:'🔍 Đang tìm…',first:'⭐ Tốt nhất',backup:'Dự phòng',other:'Khác',drive:'🚗 Lái xe',walk:'🚶 Đi bộ',spaces:'Chỗ trống',upd:'Cập nhật',lot:'bãi xe',err:'😢 Định vị thất bại<br>Hãy cho phép vị trí rồi chạm lại',report:'⚠️ Thông tin sai? Báo lỗi',rq:'Sai ở đâu? Chạm một mục',rsend:'Gửi báo cáo',rnote:'Ghi chú (không bắt buộc)',rdone:'✅ Đã gửi cho bộ phận hỗ trợ, hệ thống sẽ tự sửa. Cảm ơn bạn!',rfail:'😢 Gửi thất bại, thử lại sau',buy:'🍽️ Chỉ khách mua hàng',fam:'WC gia đình / bàn thay tã',famYes:'👶 Có tiện ích gia đình',wc:'WC cho người khuyết tật',wcYes:'♿ Có lối cho xe lăn',wcNone:'Không tìm thấy nhà vệ sinh có nhãn tiếp cận gần đây — dữ liệu còn hạn chế, không có nghĩa là tại chỗ không có. Tắt lọc tiếp cận để xem tất cả',famNone:'Không tìm thấy nhà vệ sinh có nhãn gia đình gần đây — dữ liệu còn hạn chế, không có nghĩa là tại chỗ không có. Tắt lọc gia đình để xem tất cả',dataNote:'Dữ liệu đã ghi/cộng đồng, không phải trạng thái trực tiếp — kiểm tra tại chỗ',reasons:{not_exist:'Không tồn tại',not_open:'Đóng cửa / không vào được',private_school:'Trường học / riêng tư',requires_purchase:'Phải mua hàng',no_purchase_needed:'Không cần mua / nhãn sai',name_wrong:'Tên sai',parking_wrong:'Thông tin đậu xe sai',other:'Khác'},rbanner:'⚠️ Thông tin sai? Sau khi tìm, mỗi thẻ có nút đỏ Báo lỗi ở dưới — chạm để tự sửa',aiT:'Hỏi AI nhanh hơn',aiS:'ChatGPT / Claude / Gemini một chạm',globalT:'Đi du lịch nước ngoài?',globalS:'Chúng tôi có bản Global',biz:'Hợp tác kinh doanh',privacy:'Để cải thiện dịch vụ và thống kê lượt dùng, chúng tôi ghi loại tìm kiếm, khu vực gần đúng và nguồn — không ghi danh tính.'},
+th:{title:'ห้องน้ำจอดง่าย',sub:'ปวดห้องน้ำแต่กลัวไม่มีที่จอด?<br>แตะครั้งเดียว รู้เลยไปไหน',pick:'👇 หาอะไรอยู่? แตะเลย',k1:'ห้องน้ำสาธารณะ',k2:'ห้องน้ำสาธารณะจอดง่าย',k3:'ช่องจอด',k4:'ลานจอด',k5:'ร้านสะดวกซื้อ',k6:'ปั๊มน้ำมัน',fAll:'ทั้งหมด',fDiesel:'🛢️ ดีเซล',fuelNone:'ไม่พบปั๊มที่มีป้ายน้ำมันใกล้ ๆ ข้อมูลมีจำกัด ไม่ได้แปลว่าไม่มีจริง ปิดตัวกรองเพื่อดูทั้งหมด',cap:'ช่อง',go:'📍 ค้นหาใกล้ฉัน',hint:'แตะ อนุญาต เมื่อถามแชร์ตำแหน่ง',wait:'📍 กำลังระบุตำแหน่ง…',load:'🔍 กำลังค้นหา…',first:'⭐ ดีที่สุด',backup:'สำรอง',other:'อื่น ๆ',drive:'🚗 ขับรถ',walk:'🚶 เดิน',spaces:'ที่ว่าง',upd:'อัปเดต',lot:'ที่จอด',err:'😢 ระบุตำแหน่งไม่สำเร็จ<br>โปรดอนุญาตแล้วแตะอีกครั้ง',report:'⚠️ ข้อมูลผิด? แจ้งเลย',rq:'ผิดตรงไหน? แตะหนึ่งข้อ',rsend:'ส่งรายงาน',rnote:'หมายเหตุ (ไม่บังคับ)',rdone:'✅ ส่งให้ฝ่ายบริการลูกค้าแล้ว ระบบจะแก้ไขอัตโนมัติ ขอบคุณ!',rfail:'😢 ส่งไม่สำเร็จ ลองใหม่ภายหลัง',buy:'🍽️ เฉพาะลูกค้าที่ซื้อ',fam:'ห้องน้ำครอบครัว / ที่เปลี่ยนผ้าอ้อม',famYes:'👶 มีสิ่งอำนวยความสะดวกครอบครัว',wc:'ห้องน้ำผู้พิการ',wcYes:'♿ รองรับวีลแชร์',wcNone:'ไม่พบห้องน้ำที่มีป้ายการเข้าถึงใกล้ ๆ ข้อมูลมีจำกัด ไม่ได้แปลว่าไม่มีจริง ปิดตัวกรองการเข้าถึงเพื่อดูทั้งหมด',famNone:'ไม่พบห้องน้ำที่มีป้ายครอบครัวใกล้ ๆ ข้อมูลมีจำกัด ไม่ได้แปลว่าไม่มีจริง ปิดตัวกรองครอบครัวเพื่อดูทั้งหมด',dataNote:'ข้อมูลที่บันทึก/ชุมชน ไม่ใช่สถานะเรียลไทม์ โปรดดูหน้างาน',reasons:{not_exist:'ไม่มีอยู่จริง',not_open:'ปิด / เข้าไม่ได้',private_school:'โรงเรียน / ส่วนตัว',requires_purchase:'ต้องซื้อก่อน',no_purchase_needed:'ไม่ต้องซื้อ / ป้ายผิด',name_wrong:'ชื่อผิด',parking_wrong:'ข้อมูลที่จอดผิด',other:'อื่น ๆ'},rbanner:'⚠️ ข้อมูลผิด? หลังค้นหา ทุกการ์ดมีปุ่มสีแดงแจ้งข้อผิดพลาดด้านล่าง แตะเพื่อแก้ไขอัตโนมัติ',aiT:'ถาม AI เร็วกว่า',aiS:'ChatGPT / Claude / Gemini แตะเดียว',globalT:'จะไปเที่ยวต่างประเทศไหม?',globalS:'เรามีเวอร์ชัน Global',biz:'ติดต่อธุรกิจ',privacy:'เพื่อปรับปรุงบริการและนับการใช้งาน เราบันทึกประเภทการค้นหา พื้นที่โดยประมาณและแหล่งที่มา ไม่บันทึกตัวตนของคุณ'},
+tl:{title:'CR na Madaling Paradahan',sub:'Kailangan ng CR pero takot walang parking?<br>Isang tap, alam mo agad saan pupunta',pick:'👇 Ano ang hanap mo? I-tap',k1:'Public CR',k2:'Public CR + Parking',k3:'Parking Space',k4:'Parking Lot',k5:'Tindahan',k6:'Gasolinahan',fAll:'Lahat',fDiesel:'🛢️ Diesel',fuelNone:'Walang nakitang gasolinahan na may fuel marking malapit — limitado ang data, hindi ibig sabihing wala. Patayin ang filter para makita lahat',cap:'puwesto',go:'📍 Hanapin malapit sa akin',hint:'I-tap ang Allow kapag humingi ng lokasyon',wait:'📍 Hinahanap ang lokasyon…',load:'🔍 Naghahanap…',first:'⭐ Pinakamahusay',backup:'Backup',other:'Iba pa',drive:'🚗 Magmaneho',walk:'🚶 Maglakad',spaces:'Bakanteng puwesto',upd:'Na-update',lot:'parking',err:'😢 Nabigo ang lokasyon<br>Payagan ang lokasyon at i-tap ulit',report:'⚠️ Mali ang info? I-report',rq:'Ano ang mali? I-tap ang isa',rsend:'Ipadala ang report',rnote:'Note (opsyonal)',rdone:'✅ Naipadala sa customer support; awtomatikong aayusin. Salamat!',rfail:'😢 Hindi naipadala, subukan ulit',buy:'🍽️ Para sa bumibili lang',fam:'CR pang-pamilya / changing table',famYes:'👶 May family facilities',wc:'CR para sa wheelchair',wcYes:'♿ Wheelchair-accessible',wcNone:'Walang nakitang CR na may accessibility marking malapit — limitado ang data, hindi ibig sabihing wala sa lugar. Patayin ang accessibility filter para makita lahat',famNone:'Walang nakitang CR na may family marking malapit — limitado ang data, hindi ibig sabihing wala sa lugar. Patayin ang family filter para makita lahat',dataNote:'Listed/community data, hindi live status — tingnan sa lugar',reasons:{not_exist:'Wala ito',not_open:'Sarado / hindi makapasok',private_school:'Paaralan / pribado lang',requires_purchase:'Kailangang bumili',no_purchase_needed:'Hindi kailangang bumili / maling label',name_wrong:'Maling pangalan',parking_wrong:'Maling parking info',other:'Iba pa'},rbanner:'⚠️ Mali ang info? Pagkatapos maghanap, bawat card ay may pulang Report button sa ibaba — i-tap para awtomatikong ayusin',aiT:'Magtanong sa AI',aiS:'ChatGPT / Claude / Gemini isang tap',globalT:'Magbibiyahe abroad?',globalS:'May Global version kami',biz:'Para sa business inquiries',privacy:'Para mapabuti ang serbisyo at mabilang ang paggamit, nire-record namin ang uri ng hanap, tinatayang lugar at source — hindi ang iyong pagkakakilanlan.'}};
 const $=id=>document.getElementById(id), L=()=>T[cur]||T.zh;
 const PD={zh:{lot:(n,m)=>'最近停車場「'+n+'」離廁所 '+m+'m',space:m=>'最近路邊停車位離廁所 '+m+'m',walk:min=>'走路約 '+min+' 分鐘',none:'300m 內查無停車場/停車位資料'},
 en:{lot:(n,m)=>'Nearest parking lot "'+n+'" is '+m+'m from the toilet',space:m=>'nearest street parking space is '+m+'m from the toilet',walk:min=>'~'+min+' min walk',none:'No parking lot/space data within 300m'},
@@ -2174,28 +2408,35 @@ function parkDesc(x){const p=PD[cur]||PD.en,parts=[];
  if(x.nearest_space_m!=null)parts.push(p.space(x.nearest_space_m)+'（'+p.walk(x.space_walk_min)+'）');
  return '🅿️ '+(parts.length?parts.join('；'):p.none)}
 function applyLang(){const t=L();$('title').textContent=t.title;$('sub').innerHTML=t.sub;
- $('pick').textContent=t.pick;$('k1').textContent=t.k1;$('k2').textContent=t.k2;$('k3').textContent=t.k3;$('k4').textContent=t.k4;$('k5').textContent=t.k5;
- $('go').textContent=t.go;$('hint').textContent=t.hint;$('rbanner').textContent=t.rbanner||'';$('aiT').textContent=t.aiT;$('aiS').textContent=t.aiS;$('biz').textContent=t.biz||'業務合作';$('privacy').textContent=t.privacy||''}
+ $('pick').textContent=t.pick;$('k1').textContent=t.k1;$('k2').textContent=t.k2;$('k3').textContent=t.k3;$('k4').textContent=t.k4;$('k5').textContent=t.k5;$('k6').textContent=t.k6;$('fAll').textContent=t.fAll;$('fDiesel').textContent=t.fDiesel;
+ $('famT').textContent=t.fam;$('wcT').textContent=t.wc||'無障礙廁所';$('go').textContent=t.go;$('hint').textContent=t.hint;$('rbanner').textContent=t.rbanner||'';$('aiT').textContent=t.aiT;$('aiS').textContent=t.aiS;$('globalT').textContent=t.globalT||'';$('globalS').textContent=t.globalS||'';$('biz').textContent=t.biz||'業務合作';$('privacy').textContent=t.privacy||'';$('dataNote').textContent=t.dataNote||''}
 document.querySelectorAll('[data-lang]').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('[data-lang]').forEach(x=>x.classList.toggle('on',x===b));
  cur=b.dataset.lang;applyLang();if(pos)query()});
+$('famBtn').onclick=()=>{family=!family;$('famBtn').classList.toggle('on',family);
+ $('famBtn').setAttribute('aria-pressed',family);if(pos)query()};
+$('wcBtn').onclick=()=>{wheelchair=!wheelchair;$('wcBtn').classList.toggle('on',wheelchair);
+ $('wcBtn').setAttribute('aria-pressed',wheelchair);if(pos)query()};
 document.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('[data-k]').forEach(x=>x.classList.toggle('on',x===b));
- kind=b.dataset.k;if(pos)query()});
+ kind=b.dataset.k;$('fuelRow').classList.toggle('show',kind==='fuel');if(pos)query()});
+document.querySelectorAll('[data-fuel]').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('[data-fuel]').forEach(x=>x.classList.toggle('on',x===b));
+ fuelSel=b.dataset.fuel;if(pos)query()});
 $('go').onclick=()=>{$('out').innerHTML='<div class="msg">'+L().wait+'</div>';
  navigator.geolocation.getCurrentPosition(p=>{pos=p.coords;query()},
  ()=>{$('out').innerHTML='<div class="msg">'+L().err+'</div>'},{enableHighAccuracy:false,timeout:8000,maximumAge:60000})};
 async function query(){$('out').innerHTML='<div class="msg">'+L().load+'</div>';
- let d;try{const r=await fetch(`/api/nearby?lat=${pos.latitude}&lon=${pos.longitude}&kind=${kind}&limit=5&src=${encodeURIComponent(SRC)}&lang=${cur}`);
+ let d;try{const r=await fetch(`/api/nearby?lat=${pos.latitude}&lon=${pos.longitude}&kind=${kind}&limit=5${family?'&family=1':''}${wheelchair?'&wheelchair=1':''}${kind==='fuel'&&fuelSel?'&fuel='+fuelSel:''}&src=${encodeURIComponent(SRC)}&lang=${cur}`);
  d=await r.json()}catch(e){d={results:[],note:'😢 查詢失敗，請再點一次 / Search failed, tap again'}}
  const t=L(),role={首選:[t.first,''],備案:[t.backup,'backup'],其他:[t.other,'other']};
- if(!(d.results||[]).length){$('out').innerHTML='<div class="msg">'+(d.note||'😢 附近查不到，換個位置再試 / Nothing found nearby')+'</div>';return}
+ if(!(d.results||[]).length){$('out').innerHTML='<div class="msg">'+((kind==='fuel'&&fuelSel&&t.fuelNone)?t.fuelNone:(wheelchair&&t.wcNone)?t.wcNone:(family&&t.famNone)?t.famNone:(d.note||'😢 附近查不到，換個位置再試 / Nothing found nearby'))+'</div>';return}
  lastRes=d.results||[];selReason={};
  $('out').innerHTML=lastRes.map((x,i)=>`<div class="card${x.role==='首選'?' first':''}">
  ${x.role?`<span class="role ${role[x.role][1]}">${role[x.role][0]}</span>`:''}
- <div class="name">${esc(x.name)}</div><div class="dist">📍 ${x.distance_m}m</div>${x.requires_purchase?`<span class="buy">${t.buy}</span>`:''}${x.report_warning?`<div class="warn">${esc(cur==='zh'?x.report_warning:(x.report_warning_en||x.report_warning))}</div>`:''}${x.toilet_desc?`<div class="desc">${esc(cur==='zh'?x.toilet_desc:(x.desc_en||x.toilet_desc))}</div>`:``}
+ <div class="name">${esc(x.name)}</div><div class="dist">📍 ${x.distance_m}m</div>${x.requires_purchase?`<span class="buy">${t.buy}</span>`:''}${x.family_friendly?`<span class="fambadge">${t.famYes}${x.family_features&&x.family_features.length?'：'+esc(x.family_features.join('、')):''}</span>`:''}${x.wheelchair_accessible?`<span class="wcbadge">${t.wcYes||'♿ 有無障礙廁所'}</span>`:''}${x.report_warning?`<div class="warn">${esc(cur==='zh'?x.report_warning:(x.report_warning_en||x.report_warning))}</div>`:''}${x.toilet_desc?`<div class="desc">${esc(cur==='zh'?x.toilet_desc:(x.desc_en||x.toilet_desc))}</div>`:``}
  ${x.park_label?`<span class="park">🅿️ ${x.park_label}</span><div class="desc">${parkDesc(x)}</div>`:''}
- ${x.store_desc?`<div class="desc">${esc(x.store_desc)}</div>`:''}
+ ${x.store_desc?`<div class="desc">${esc(x.store_desc)}</div>`:''}${x.fuel_desc?`<div class="desc">${esc(cur==='zh'?x.fuel_desc:(x.fuel_desc_en||x.fuel_desc))}</div>`:''}${x.has_diesel?`<span class="fuelbadge">🛢️ ${t.fDiesel}</span>`:''}
  ${x.parking_info_desc?`<div class="desc">${esc(x.parking_info_desc)}</div>`:''}${x.available_spaces!=null?`<div class="vac">${t.spaces} <b>${x.available_spaces}</b> / ${x.total_spaces}<br><span class="small">${t.upd} ${x.updated_at||''}</span></div>`:''}${x.capacity?`<span class="park">🚗 ${x.capacity} ${t.cap}</span>`:''}
  ${x.live_vacancy?`<div class="vac">${t.spaces} <b>${x.live_vacancy.available_spaces}</b> / ${x.live_vacancy.total_spaces}<br>${x.live_vacancy.lot}<br><span class="small">${t.upd} ${x.updated_at||''}</span></div>`:''}
  <div class="nav"><a class="drive" href="${x.navigate_drive}">${t.drive}</a><a class="walk" href="${x.navigate_walk}">${t.walk}</a></div>
@@ -2267,7 +2508,7 @@ code{{word-break:break-all;color:#0369a1}}
 <div class="hero">🚻🅿️</div>
 <h1>問 AI：<br>哪裡有好停車的廁所？</h1>
 <p class="sub">不用下載 App、不用註冊<br>點一下下面的 AI 就好</p>
-<div class="badges"><span>✅ 免費</span><span>✅ 30 秒完成</span><span>✅ 不用下載</span></div>
+<div class="badges"><span>✅ 打開就能用</span><span>✅ 30 秒完成</span><span>✅ 不用下載</span></div>
 <div class="steps">
 <div class="step"><div class="n">1</div><div class="e">👆</div><p>點你的 AI</p></div>
 <div class="step"><div class="n">2</div><div class="e">➤</div><p>按送出</p></div>
@@ -2284,11 +2525,244 @@ code{{word-break:break-all;color:#0369a1}}
 </details>
 <details><summary>🛠️ 給懂電腦的人（一般人不用看）</summary>
 <p>自建 GPT 的 Actions 匯入：<br><code>{BASE}/openapi.json</code><br>
-Muse / MCP 免費下載：<a href="https://github.com/fujiken7767-maker/park-and-pee">GitHub park-and-pee</a></p>
+Muse / MCP 下載：<a href="https://github.com/fujiken7767-maker/park-and-pee">GitHub park-and-pee</a></p>
 </details>
 <p class="small" style="color:#6b7280;font-size:15px;margin-top:22px">業務合作：<a href="mailto:airi@amrie.tw" style="color:#0369a1">airi@amrie.tw</a></p>
 <a class="back" href="/">← 不用 AI，直接在這裡找廁所</a>
 </div></html>"""
+
+
+# ---- SEO 資料頁（Ken 2026-12-30）：縣市×行政區「好停車的廁所」----
+# 每頁真實資料彙總（OSM 收錄數＋清單＋停車距離＋親子標記），不做薄內容農場：
+# 資料太少（中心1.6km內公廁<3）自動 noindex；每日放行一批（預設5頁/天，
+# PARKPEE_SEO_START 起算、PARKPEE_SEO_PER_DAY 可調），未放行 404 不進 sitemap。
+# 即時空位不寫死在頁面（會過期），導回首頁即時查詢；頁面資料快取6小時。
+SEO_CITIES = {
+ "kaohsiung": ("高雄市", [
+  ("苓雅區","lingya",22.621,120.315),("三民區","sanmin",22.648,120.322),
+  ("左營區","zuoying",22.687,120.295),("鳳山區","fengshan",22.626,120.356),
+  ("鼓山區","gushan",22.653,120.276),("前鎮區","qianzhen",22.595,120.316),
+  ("新興區","xinxing",22.632,120.300),("楠梓區","nanzi",22.727,120.324),
+  ("小港區","xiaogang",22.565,120.337),("前金區","qianjin",22.626,120.288),
+  ("鹽埕區","yancheng",22.626,120.282),("旗津區","qijin",22.607,120.270),
+  ("仁武區","renwu",22.692,120.347),("大寮區","daliao",22.601,120.393),
+  ("鳥松區","niaosong",22.654,120.360),("岡山區","gangshan",22.797,120.295),
+  ("大社區","dashe",22.730,120.355),("橋頭區","qiaotou",22.758,120.305),
+  ("大樹區","dashu",22.694,120.421),("林園區","linyuan",22.506,120.410),
+  ("路竹區","luzhu",22.857,120.262),("燕巢區","yanchao",22.793,120.356),
+  ("梓官區","ziguan",22.752,120.262),("湖內區","hunei",22.895,120.216),
+  ("茄萣區","qieding",22.910,120.185),("阿蓮區","alian",22.882,120.328),
+  ("旗山區","qishan",22.889,120.482),("美濃區","meinong",22.898,120.545),
+  ("彌陀區","mituo",22.775,120.247),("永安區","yongan",22.822,120.238),
+  ("田寮區","tianliao",22.887,120.369),("內門區","neimen",22.968,120.470),
+  ("六龜區","liugui",23.002,120.633),("杉林區","shanlin",23.074,120.537),
+  ("甲仙區","jiaxian",23.082,120.591),("桃源區","taoyuan",23.159,120.771),
+  ("那瑪夏區","namaxia",23.263,120.696),("茂林區","maolin",22.888,120.659)]),
+ "taipei": ("台北市", [
+  ("中正區","zhongzheng",25.032,121.519),("大安區","daan",25.026,121.543),
+  ("信義區","xinyi",25.033,121.564),("中山區","zhongshan",25.064,121.526),
+  ("松山區","songshan",25.060,121.557),("萬華區","wanhua",25.032,121.500),
+  ("大同區","datong",25.063,121.513),("士林區","shilin",25.093,121.525),
+  ("北投區","beitou",25.132,121.501),("內湖區","neihu",25.083,121.589),
+  ("南港區","nangang",25.055,121.607),("文山區","wenshan",24.989,121.570)]),
+}
+def _seo_order():
+    """放行順序：高雄/台北交錯（Ken 在高雄先行、台北流量大），
+    核心區在前（清單已依人口/熱鬧度排），每天放行一批。"""
+    kh = [("kaohsiung", d) for d in SEO_CITIES["kaohsiung"][1]]
+    tp = [("taipei", d) for d in SEO_CITIES["taipei"][1]]
+    out = []
+    while kh or tp:
+        for src in (kh, tp):
+            if src: out.append(src.pop(0))
+    return out
+def _seo_release():
+    """(已放行 set[(city,slug)], {key: 放行日期iso})；env 可覆寫供測試。"""
+    import datetime as _dt
+    try:
+        from zoneinfo import ZoneInfo
+        today = _dt.datetime.now(ZoneInfo("Asia/Taipei")).date()
+    except Exception:
+        today = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))).date()
+    if os.environ.get("PARKPEE_SEO_TODAY"):
+        today = _dt.date.fromisoformat(os.environ["PARKPEE_SEO_TODAY"])
+    start = _dt.date.fromisoformat(os.environ.get("PARKPEE_SEO_START", "2026-12-31"))
+    per = max(1, int(os.environ.get("PARKPEE_SEO_PER_DAY", "5")))
+    order = _seo_order(); dates = {}
+    for i, (city, d) in enumerate(order):
+        dates[(city, d[1])] = (start + _dt.timedelta(days=i // per)).isoformat()
+    if os.environ.get("PARKPEE_SEO_RELEASE_ALL") == "1":
+        return set(dates), dates
+    return {k for k, v in dates.items() if v <= today.isoformat()}, dates
+def _seo_data(lat, lon):
+    """區中心1.6km真實彙總：一支 Overpass（走 gateway 24h快取）算
+    公廁/停車場/超商/親子標記數＋好停車清單。不打 Google Places（護額度）、
+    不寫死即時空位（過期資料傷 SEO 與信任），即時查詢導回首頁。"""
+    glat, glon = round(lat, 3), round(lon, 3)
+    # 場所只抓命名/排除需要的（不抓餐飲，市區會塞爆上限截斷廁所，2026-12-30 實測）
+    venue_sels = ['nwr["amenity"~"^(fuel|police|library|marketplace)$"]',
+                  'nwr["shop"~"^(convenience|supermarket|department_store|mall)$"]',
+                  'nwr["railway"="station"]', 'nwr["leisure"="park"]',
+                  'nwr["amenity"~"^(school|university|college|kindergarten|language_school)$"]',
+                  'nwr["building"~"^(school|university|college|kindergarten)$"]']
+    q = ('[out:json][timeout:8];('
+         f'nwr["amenity"="toilets"](around:1600,{glat},{glon});'
+         f'nwr["amenity"="parking"](around:1600,{glat},{glon});'
+         + "".join(f'{s}(around:1600,{glat},{glon});' for s in venue_sels)
+         + ');out center 800;')
+    els = _overpass(q)
+    t_els = [e for e in els if (e.get("tags") or {}).get("amenity") == "toilets"]
+    p_els = [e for e in els if (e.get("tags") or {}).get("amenity") == "parking"
+             and (e.get("tags") or {}).get("parking") not in STREET_PARKING]
+    c_els = [e for e in els if (e.get("tags") or {}).get("shop") == "convenience"]
+    venues = _venues_from(els)
+    toilets = _osm(lat, lon, "toilet", 1600, 300, els=t_els, venues=venues)
+    parking = _osm(lat, lon, "parking", 1600, 400, els=p_els, venues=[])
+    for t in toilets:
+        pk = sorted(((round(_hav(t["lat"], t["lon"], p["lat"], p["lon"])), p)
+                    for p in parking), key=lambda x: x[0])
+        pk = [(d, p) for d, p in pk if d <= 300]
+        t["nearest_parking_m"] = pk[0][0] if pk else None
+        t["nearest_parking_name"] = pk[0][1]["name"] if pk else None
+    toilets.sort(key=lambda x: (x["nearest_parking_m"] is None,
+                                x["nearest_parking_m"] or 9999, x["distance_m"]))
+    return {"toilets_n": len(toilets), "parking_n": len(parking),
+            "convenience_n": len(c_els),
+            "family_n": sum(1 for t in toilets if t.get("family_friendly")),
+            "good_n": sum(1 for t in toilets
+                          if t["nearest_parking_m"] is not None
+                          and t["nearest_parking_m"] <= 150),
+            "items": toilets[:10]}
+def _seo_page(city, slug):
+    released, dates = _seo_release()
+    if (city, slug) not in released:
+        return None
+    city_zh, districts = SEO_CITIES[city]
+    dist = next((d for d in districts if d[1] == slug), None)
+    if not dist:
+        return None
+    dzh, _, lat, lon = dist
+    try:
+        data = cached(("seo", city, slug), lambda: _seo_data(lat, lon), ttl=21600)
+    except Exception:
+        data = {"toilets_n": 0, "parking_n": 0, "convenience_n": 0,
+                "family_n": 0, "good_n": 0, "items": []}
+    thin = data["toilets_n"] < 3   # 資料太少不硬上索引，避免薄內容
+    url = f"{BASE}/seo/{city}/{slug}"
+    title = f"{city_zh}{dzh}找廁所｜附近公廁・親子廁所・停車場廁所整理"
+    desc = (f"{city_zh}{dzh}找廁所：附近廁所、公廁、親子廁所與停車場廁所整理。{dzh}中心周邊1.6公里收錄 {data['toilets_n']} 處公廁、"
+            f"{data['parking_n']} 處停車場，其中 {data['good_n']} 處廁所300公尺內好停車、"
+            f"{data['family_n']} 處有親子廁所/尿布台標記。點進來用你的位置查即時空位。")
+    rows = ""
+    for t in data["items"]:
+        pk = (f"最近停車場「{html.escape(str(t['nearest_parking_name']))}」"
+              f"離廁所 {t['nearest_parking_m']} 公尺" if t.get("nearest_parking_m") is not None
+              else "300公尺內查無停車場資料")
+        fam = f"<br>{html.escape(t.get('family_desc') or '')}" if t.get("family_friendly") else ""
+        rows += (f"<li><b>{html.escape(str(t['name']))}</b>（離{dzh}中心約 "
+                 f"{t['distance_m']} 公尺）<br>{html.escape(t.get('toilet_desc') or '')}"
+                 f"<br>🅿️ {pk}{fam} "
+                 f"<a href=\"{html.escape(t['navigate_drive'], quote=True)}\">開車導航</a></li>")
+    if not rows:
+        rows = "<li>這一區目前收錄資料較少，建議直接用首頁以你的位置即時查詢。</li>"
+    siblings = "".join(
+        f'<a href="/seo/{city}/{d[1]}">{city_zh}{d[0]}</a> '
+        for d in districts if d[1] != slug and (city, d[1]) in released)
+    ld = {"@context": "https://schema.org", "@type": "WebPage",
+          "name": title, "description": desc, "url": url,
+          "inLanguage": "zh-Hant",
+          "about": {"@type": "Place", "name": f"{city_zh}{dzh}",
+                    "geo": {"@type": "GeoCoordinates", "latitude": lat,
+                            "longitude": lon}},
+          "mainEntity": {"@type": "ItemList",
+              "itemListElement": [{"@type": "ListItem", "position": i + 1,
+                  "name": t["name"]} for i, t in enumerate(data["items"])]}}
+    faq = {"@context": "https://schema.org", "@type": "FAQPage",
+      "mainEntity": [
+        {"@type": "Question", "name": f"{city_zh}{dzh}附近廁所哪裡找？哪裡有公廁？",
+         "acceptedAnswer": {"@type": "Answer", "text":
+           f"本頁整理{dzh}中心周邊1.6公里 {data['toilets_n']} 處公廁，"
+           f"其中 {data['good_n']} 處300公尺內有停車場；即時空位請用首頁以你的位置查詢。"}},
+        {"@type": "Question", "name": f"{dzh}有親子廁所或尿布台嗎？",
+         "acceptedAnswer": {"@type": "Answer", "text":
+           f"目前有 {data['family_n']} 處親子標記；附近查不到有親子標記的廁所，資料有限不代表現場沒有，可關掉親子篩選看全部。"}}]}
+    return f"""<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(title)}｜好停車的廁所 park-and-pee</title>
+<meta name="description" content="{html.escape(desc, quote=True)}">
+<link rel="canonical" href="{url}">
+{'<meta name="robots" content="noindex,follow">' if thin else ''}
+<meta property="og:title" content="{html.escape(title, quote=True)}">
+<meta property="og:description" content="{html.escape(desc, quote=True)}">
+<meta property="og:type" content="website"><meta property="og:url" content="{url}">
+<meta property="og:image" content="{BASE}/og.png">
+<script type="application/ld+json">{json.dumps(ld, ensure_ascii=False)}</script>
+<script type="application/ld+json">{json.dumps(faq, ensure_ascii=False)}</script>
+<style>body{{font-family:system-ui,"PingFang TC","Microsoft JhengHei",sans-serif;
+margin:0;background:#fff7ed;color:#1f2937;line-height:1.7}}
+.wrap{{max-width:720px;margin:0 auto;padding:24px 18px 44px}}
+h1{{font-size:30px;line-height:1.4}}li{{margin:0 0 16px;font-size:18px}}
+.cta{{display:block;text-align:center;background:#22c55e;color:#fff;font-size:24px;
+font-weight:800;text-decoration:none;padding:20px;border-radius:20px;margin:22px 0}}
+.small{{color:#6b7280;font-size:14px}}.stats{{display:flex;gap:10px;flex-wrap:wrap}}
+.stats div{{background:#fff;border:2px solid #fed7aa;border-radius:16px;padding:12px 16px;
+font-weight:800;font-size:18px}}</style>
+<div class="wrap"><p><a href="/">🚻🅿️ 好停車的廁所</a> › <a href="/seo">各區整理</a>
+› {city_zh}{dzh}</p>
+<h1>{city_zh}{dzh}找廁所</h1>
+<p>{city_zh}{dzh}附近廁所、公廁、親子廁所與停車場廁所整理。開車經過{dzh}突然想上廁所，最怕找得到廁所卻停不了車。這頁整理{dzh}中心
+周邊 1.6 公里的公廁與停車場距離，數字來自 OpenStreetMap 社群收錄，
+{dates.get((city, slug), '')} 上線、資料每 6 小時更新彙總。</p>
+<div class="stats"><div>🚻 公廁 {data['toilets_n']} 處</div>
+<div>🅿️ 停車場 {data['parking_n']} 處</div>
+<div>✅ 好停車 {data['good_n']} 處</div>
+<div>👶 親子標記 {data['family_n']} 處</div>
+<div>🏪 超商 {data['convenience_n']} 間</div></div>
+<a class="cta" href="/?src=seo">📍 用我現在的位置查即時空位</a>
+<h2>{dzh}附近公廁清單（依停車方便度排）</h2><ol>{rows}</ol>
+<p>親子標記 {data['family_n']} 處。附近查不到有親子標記的廁所，資料有限不代表現場沒有，可關掉親子篩選看全部。</p>
+<h2>其他區</h2><p>{siblings or '陸續上線中'}</p>
+<p class="small">資料：© OpenStreetMap contributors (ODbL)；即時空位：交通部 TDX 平臺
+（首頁查詢，延遲1-5分鐘，現場為準）。建檔/社群資料，非即時狀態，現場為準。業務合作：
+<a href="mailto:airi@amrie.tw">airi@amrie.tw</a></p></div></html>"""
+def _seo_index():
+    released, dates = _seo_release()
+    secs = ""
+    for city, (city_zh, districts) in SEO_CITIES.items():
+        links = "".join(f'<li><a href="/seo/{city}/{d[1]}">{city_zh}{d[0]}找廁所</a></li>'
+                        for d in districts if (city, d[1]) in released)
+        if links:
+            secs += f"<h2>{city_zh}</h2><ul>{links}</ul>"
+    return f"""<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>找廁所｜各縣市附近公廁・親子廁所整理｜好停車的廁所 park-and-pee</title>
+<meta name="description" content="找廁所、附近廁所、公廁、親子廁所、停車場廁所：依縣市行政區整理高雄、台北各區附近公廁與停車場，點進來用你的位置查即時空位。">
+<link rel="canonical" href="{BASE}/seo">
+<meta property="og:title" content="找廁所｜各縣市附近公廁整理">
+<meta property="og:type" content="website"><meta property="og:url" content="{BASE}/seo">
+<meta property="og:image" content="{BASE}/og.png">
+<style>body{{font-family:system-ui,"PingFang TC",sans-serif;margin:0;background:#fff7ed;
+color:#1f2937;line-height:1.8}}.wrap{{max-width:720px;margin:0 auto;padding:24px 18px 44px}}
+li{{font-size:19px}}</style>
+<div class="wrap"><p><a href="/">🚻🅿️ 好停車的廁所</a></p>
+<h1>找廁所：各縣市附近公廁整理</h1>
+<p>找廁所、附近廁所、公廁、親子廁所、停車場廁所，依行政區整理，每天新增一批區。急著找廁所，
+直接回首頁用你的位置查即時空位最快。</p>{secs or '<p>陸續上線中。</p>'}
+<p>業務合作：<a href="mailto:airi@amrie.tw">airi@amrie.tw</a></p></div></html>"""
+def _sitemap_xml():
+    released, dates = _seo_release()
+    urls = [(BASE + "/", None, "daily"), (BASE + "/ai", None, "weekly"),
+            (BASE + "/seo", None, "daily")]
+    for city, slug in sorted(released, key=lambda k: dates[k]):
+        urls.append((f"{BASE}/seo/{city}/{slug}", dates[(city, slug)], "weekly"))
+    body = "".join("<url><loc>" + html.escape(u) + "</loc>"
+                   + (f"<lastmod>{d}</lastmod>" if d else "")
+                   + f"<changefreq>{f}</changefreq></url>" for u, d, f in urls)
+    return ('<?xml version="1.0" encoding="UTF-8"?>'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            + body + "</urlset>")
+ROBOTS_TXT = ("User-agent: *\nAllow: /\nDisallow: /stats\nDisallow: /tdx-\n"
+              f"Sitemap: {BASE}/sitemap.xml\n")
 
 
 LLMS_TXT = ("# park-and-pee 好停車的廁所\n"
@@ -2297,6 +2771,7 @@ LLMS_TXT = ("# park-and-pee 好停車的廁所\n"
     f"GET {BASE}/api/nearby?lat={{lat}}&lon={{lon}}&kind=toilet_parking&limit=5\n"
     "kind: toilet | toilet_parking | parking_space | parking | convenience\n"
     f"OpenAPI: {BASE}/openapi.json\nMobile: {BASE}/  AI load: {BASE}/ai\n"
+    f"District pages (Kaohsiung/Taipei): {BASE}/seo  Sitemap: {BASE}/sitemap.xml\n"
     "Attribution: OpenStreetMap contributors ODbL; store/venue names: Google Places; live vacancy: 交通部 TDX 平臺. "
     "Vacancy lags 1-5 min, on-site conditions prevail.\n"
     "Business inquiries: airi@amrie.tw\n")
@@ -2357,7 +2832,9 @@ class H(BaseHTTPRequestHandler):
                     {"$top": 1000, "$format": "JSON"}))
                 return self.reply(200, json.dumps(data, ensure_ascii=False))
             if u.path == "/tdx-carparks":
-                lat, lon = float(q["lat"][0]), float(q["lon"][0])
+                ll = _lat_lon(q)
+                if ll is None: return self.reply(400, '{"error":"bad lat/lon"}')
+                lat, lon = ll
                 radius = min(int(q.get("radius", ["1000"])[0]), 3000)
                 city = q.get("city", [_city_of(lat, lon)])[0]
                 if city not in CITIES: return self.reply(400, '{"error":"bad city"}')
@@ -2385,17 +2862,39 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(200, ai_html(), "text/html")
             if u.path == "/openapi.json":
                 return self.reply(200, json.dumps(openapi_doc(), ensure_ascii=False))
+            if u.path == "/robots.txt":
+                return self.reply(200, ROBOTS_TXT, "text/plain",
+                                  cache="public, max-age=86400")
+            if u.path == "/sitemap.xml":
+                return self.reply(200, _sitemap_xml(), "application/xml",
+                                  cache="public, max-age=3600")
+            if u.path == "/seo":
+                return self.reply(200, _seo_index(), "text/html",
+                                  cache="public, max-age=3600")
+            if u.path.startswith("/seo/"):
+                parts = u.path.strip("/").split("/")
+                page = _seo_page(parts[1], parts[2]) if len(parts) == 3 else None
+                if page is None:
+                    return self.reply(404, '{"error":"not found"}')
+                return self.reply(200, page, "text/html",
+                                  cache="public, max-age=21600")
             if u.path == "/llms.txt":
                 return self.reply(200, LLMS_TXT, "text/plain")
             if u.path == "/api/nearby":
-                lat, lon = float(q["lat"][0]), float(q["lon"][0])
+                ll = _lat_lon(q)
+                if ll is None: return self.reply(400, '{"error":"bad lat/lon"}')
+                lat, lon = ll
                 kind = q.get("kind", ["toilet_parking"])[0]
                 if kind not in list(KINDS)+["toilet_parking"]:
                     return self.reply(400, '{"error":"bad kind"}')
                 limit = min(int(q.get("limit", ["5"])[0]), 10)
+                family = q.get("family", ["0"])[0].lower() in ("1", "true", "yes")
+                fuel = q.get("fuel", [""])[0].lower()
+                fuel = fuel if fuel in ("diesel", "ethanol") else None
+                wheelchair = q.get("wheelchair", ["0"])[0].lower() in ("1", "true", "yes")
                 try:
-                    data = cached(("nearby", round(lat,3), round(lon,3), kind, limit),
-                                  lambda: nearby_api(lat, lon, kind, 1500, limit), ttl=180)
+                    data = cached(("nearby", round(lat,3), round(lon,3), kind, limit, family, wheelchair, fuel),
+                                  lambda: nearby_api(lat, lon, kind, 1500, limit, family=family, wheelchair=wheelchair, fuel=fuel), ttl=180)
                 except Exception:
                     # 上游暫時掛掉回空結果＋說明（不快取失敗），不丟 502
                     data = {"source": "OpenStreetMap contributors, ODbL", "tdx_live": False,
