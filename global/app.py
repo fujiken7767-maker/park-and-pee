@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.8.2-en-names"
+VERSION = "0.9.0-us-west"
 PORT = int(os.environ.get("PORT", "8080"))
 SITE_URL = os.environ.get("SITE_URL", "https://global.amrie.tw").rstrip("/")
 REPORT_QUEUE = os.environ.get("REPORT_QUEUE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports.jsonl"))
@@ -60,6 +60,12 @@ LA_BOX = (33.70, 34.35, -118.70, -117.90)
 LONDON_BOX = (51.28, 51.70, -0.55, 0.35)
 SEOUL_BOX = (37.42, 37.72, 126.73, 127.27)
 BANGKOK_BOX = (13.49, 13.96, 100.33, 100.94)  # 曼谷市區 rough bbox
+# 美國西岸四城 rough bbox（2026-12-30 查證皆無免 key 即時停車 API，OSM 基礎版；
+# 舊金山與洛杉磯、聖地牙哥緯度帶互不重疊）
+SEATTLE_BOX = (47.45, 47.75, -122.55, -122.20)
+PORTLAND_BOX = (45.38, 45.65, -122.85, -122.45)
+SF_BOX = (37.65, 37.85, -122.55, -122.35)
+SAN_DIEGO_BOX = (32.55, 32.95, -117.30, -116.95)
 # 澳門 DSAT 即時空位接口（data.gov.mo 開放數據，目錄標示無條件開放、
 # 接口訪問、10 秒更新）：https://dsat.apigateway.data.gov.mo/car_park_maintance
 # APPCODE 公開在 data.gov.mo 資料集詳情「API信息」分頁（免登入免審核，
@@ -136,6 +142,27 @@ def in_bangkok(lat, lon):
     return BANGKOK_BOX[0] <= lat <= BANGKOK_BOX[1] and BANGKOK_BOX[2] <= lon <= BANGKOK_BOX[3]
 
 
+def in_seattle(lat, lon):
+    return SEATTLE_BOX[0] <= lat <= SEATTLE_BOX[1] and SEATTLE_BOX[2] <= lon <= SEATTLE_BOX[3]
+
+
+def in_portland(lat, lon):
+    return PORTLAND_BOX[0] <= lat <= PORTLAND_BOX[1] and PORTLAND_BOX[2] <= lon <= PORTLAND_BOX[3]
+
+
+def in_san_francisco(lat, lon):
+    return SF_BOX[0] <= lat <= SF_BOX[1] and SF_BOX[2] <= lon <= SF_BOX[3]
+
+
+def in_san_diego(lat, lon):
+    return SAN_DIEGO_BOX[0] <= lat <= SAN_DIEGO_BOX[1] and SAN_DIEGO_BOX[2] <= lon <= SAN_DIEGO_BOX[3]
+
+
+def in_us_west(lat, lon):
+    return (in_seattle(lat, lon) or in_portland(lat, lon)
+            or in_san_francisco(lat, lon) or in_san_diego(lat, lon))
+
+
 def region_of(lat, lon):
     if in_hong_kong(lat, lon):
         return "hk"
@@ -153,6 +180,14 @@ def region_of(lat, lon):
         return "seoul"
     if in_bangkok(lat, lon):
         return "bangkok"
+    if in_seattle(lat, lon):
+        return "seattle"
+    if in_portland(lat, lon):
+        return "portland"
+    if in_san_francisco(lat, lon):
+        return "san-francisco"
+    if in_san_diego(lat, lon):
+        return "san-diego"
     return "other"
 
 
@@ -1233,7 +1268,7 @@ def parking_cards(lat, lon, radius, lang, deadline, limit=10):
                     "th": "ยังไม่มีข้อมูลที่ว่างเรียลไทม์ แสดงตำแหน่งก่อน"}.get(
                         lang, "No live vacancy yet; showing locations")
         return cards[:limit], note
-    if in_seoul(lat, lon):
+    if in_seoul(lat, lon) or in_us_west(lat, lon):
         cards = _osm_parking_cards(lat, lon, radius, lang, deadline, limit)
         note = {"zh": "暫無即時車位，先顯示位置",
                 "th": "ยังไม่มีข้อมูลที่ว่างเรียลไทม์ แสดงตำแหน่งก่อน"}.get(
@@ -1623,6 +1658,8 @@ SITEMAP_PAGES = [("/", "1.0", "daily"), ("/hong-kong", "0.9", "daily"),
                  ("/tokyo", "0.8", "daily"), ("/osaka", "0.8", "daily"),
                  ("/los-angeles", "0.9", "daily"), ("/london", "0.8", "daily"),
                  ("/seoul", "0.8", "daily"), ("/bangkok", "0.9", "daily"),
+                 ("/seattle", "0.8", "daily"), ("/portland", "0.8", "daily"),
+                 ("/san-francisco", "0.9", "daily"), ("/san-diego", "0.8", "daily"),
                  ("/advertise", "0.3", "monthly")]
 
 
@@ -1696,6 +1733,10 @@ def render_home(lang="zh"):
         "london_page": "🇬🇧 倫敦" if zh else "🇬🇧 London",
         "seoul_page": "🇰🇷 首爾" if zh else "🇰🇷 Seoul",
         "bangkok_page": "🇹🇭 曼谷" if zh else "🇹🇭 Bangkok",
+        "seattle_page": "🇺🇸 西雅圖" if zh else "🇺🇸 Seattle",
+        "portland_page": "🇺🇸 波特蘭" if zh else "🇺🇸 Portland",
+        "sf_page": "🇺🇸 舊金山" if zh else "🇺🇸 San Francisco",
+        "sd_page": "🇺🇸 聖地牙哥" if zh else "🇺🇸 San Diego",
         "cities_h": "即時車位城市與新城市" if zh else "Live-vacancy cities & new cities",
     }
     if lang == "th":
@@ -1763,6 +1804,11 @@ Directions and go.</li></ol>
 — toilets paired with parking from map data.<br>
 <a href="/los-angeles?lang=en" style="color:#0f766e;font-weight:700">🇺🇸 Los Angeles</a>
 — live vacant meter spaces from LADOT street sensors via data.lacity.org.<br>
+<a href="/seattle?lang=en" style="color:#0f766e;font-weight:700">🇺🇸 Seattle</a> ·
+<a href="/portland?lang=en" style="color:#0f766e;font-weight:700">🇺🇸 Portland</a> ·
+<a href="/san-francisco?lang=en" style="color:#0f766e;font-weight:700">🇺🇸 San Francisco</a> ·
+<a href="/san-diego?lang=en" style="color:#0f766e;font-weight:700">🇺🇸 San Diego</a>
+— US West Coast toilets paired with parking from map data; no live vacancy count yet.<br>
 <a href="/london?lang=en" style="color:#0f766e;font-weight:700">🇬🇧 London</a> ·
 <a href="/seoul?lang=en" style="color:#0f766e;font-weight:700">🇰🇷 Seoul</a> ·
 <a href="/bangkok?lang=en" style="color:#0f766e;font-weight:700">🇹🇭 Bangkok</a>
@@ -1824,7 +1870,7 @@ footer a{{color:#52606d}}
 <button id="locate">{t['locate']}</button>
 <div id="out"></div>
 <h2 style="font-size:19px;margin:18px 0 8px">{t['cities_h']}</h2>
-<nav class="citylinks"><a href="/hong-kong?lang={lang}">{t['hk_page']}</a><a href="/macau?lang={lang}">{t['mo_page']}</a><a href="/singapore?lang={lang}">{t['sg_page']}</a><a href="/tokyo?lang={lang}">{t['tokyo_page']}</a><a href="/osaka?lang={lang}">{t['osaka_page']}</a><a href="/los-angeles?lang={lang}">{t['la_page']}</a><a href="/london?lang={lang}">{t['london_page']}</a><a href="/seoul?lang={lang}">{t['seoul_page']}</a><a href="/bangkok?lang={lang if lang in ("en","zh") else "th"}">{t['bangkok_page']}</a></nav>
+<nav class="citylinks"><a href="/hong-kong?lang={lang}">{t['hk_page']}</a><a href="/macau?lang={lang}">{t['mo_page']}</a><a href="/singapore?lang={lang}">{t['sg_page']}</a><a href="/tokyo?lang={lang}">{t['tokyo_page']}</a><a href="/osaka?lang={lang}">{t['osaka_page']}</a><a href="/los-angeles?lang={lang}">{t['la_page']}</a><a href="/london?lang={lang}">{t['london_page']}</a><a href="/seoul?lang={lang}">{t['seoul_page']}</a><a href="/bangkok?lang={lang if lang in ("en","zh") else "th"}">{t['bangkok_page']}</a><a href="/seattle?lang={lang if lang in ("en","zh") else "en"}">{t['seattle_page']}</a><a href="/portland?lang={lang if lang in ("en","zh") else "en"}">{t['portland_page']}</a><a href="/san-francisco?lang={lang if lang in ("en","zh") else "en"}">{t['sf_page']}</a><a href="/san-diego?lang={lang if lang in ("en","zh") else "en"}">{t['sd_page']}</a></nav>
 {en_landing if not zh else ""}
 <section class="box"><strong>✉️ {t['email_title']}</strong>
 <input id="email" type="email" placeholder="{t['email_ph']}" autocomplete="email">
@@ -2305,18 +2351,184 @@ CITIES = {
                     "พร้อมระบุชัดเจนว่าไม่มีตัวเลขเรียลไทม์ โปรดยึดป้ายหน้างานเป็นหลัก",
         },
     },
+    "seattle": {
+        "lat": 47.6062, "lon": -122.3321, "other": "portland", "live": "none",
+        "zh": {
+            "name": "西雅圖", "other_name": "波特蘭",
+            "title": "西雅圖好泊車的洗手間｜Seattle Toilet with Parking Park & Pee",
+            "desc": "在西雅圖駕車急尿、派克市場一帶找不到泊車位？一鍵找西雅圖好泊車的洗手間，"
+                    "洗手間配對最近停車場一起看，先決定再出發。",
+            "h1": "🚻🅿️ 西雅圖好泊車的洗手間",
+            "pain": "西雅圖市中心派克市場、水岸一帶車流人流擠在一起，停車場入口常常排隊。"
+                    "駕車途中突然急尿，知道洗手間在哪還不夠，車停不下來一樣白費。"
+                    "這頁把洗手間與停車一起看：哪間洗手間附近好停車、停車場距離多遠，"
+                    "一次看清再出發；目前沒有即時車位數字，卡片會標明。",
+            "cta": "📍 用我的位置找西雅圖好泊車的洗手間",
+            "demo": "先看派克市場一帶的搜尋結果 →",
+            "source_h": "西雅圖即時車位資料狀態",
+            "source": "查證（2026-12-30）：西雅圖 e-Park 即時停車場資料已於 2020-07-01 停運，"
+                      "市府付費停車佔用資料延遲 7 天發布；這頁先以地圖資料顯示洗手間、"
+                      "停車場與便利店位置並標明沒有即時數字，出發前請以現場標示為準。",
+        },
+        "en": {
+            "name": "Seattle", "other_name": "Portland",
+            "title": "Seattle Toilet with Parking | Find Parking Near Restrooms in Seattle",
+            "desc": "Driving in Seattle and need a toilet? Find a Seattle toilet with "
+                    "parking near Pike Place Market, paired with the nearest car park, "
+                    "before you set off.",
+            "h1": "🚻🅿️ Seattle toilet with parking",
+            "pain": "Around Pike Place Market and the waterfront, traffic and crowds "
+                    "squeeze together and garage entrances queue up. When you suddenly "
+                    "need a toilet mid-drive, knowing where one is does not help if you "
+                    "cannot stop the car. This page shows toilets and parking together: "
+                    "which nearby toilets are easy to park at and how far the parking "
+                    "is. No live vacancy count is available yet, and cards say so.",
+            "cta": "📍 Find a Seattle toilet with parking near me",
+            "demo": "See example results around Pike Place Market →",
+            "source_h": "Live vacancy data status",
+            "source": "Checked 2026-12-30: Seattle's e-Park live garage feed ended on "
+                    "2020-07-01 and the city's paid parking occupancy data is published "
+                    "with a seven-day delay, so this page shows toilets, car parks and "
+                    "convenience stores from map data, labelled as having no live "
+                    "count. Please rely on signs on site.",
+        },
+    },
+    "portland": {
+        "lat": 45.5152, "lon": -122.6784, "other": "san-francisco", "live": "none",
+        "zh": {
+            "name": "波特蘭", "other_name": "舊金山",
+            "title": "波特蘭好泊車的洗手間｜Portland Toilet with Parking Park & Pee",
+            "desc": "在波特蘭駕車急尿、市中心找不到泊車位？一鍵找波特蘭好泊車的洗手間，"
+                    "洗手間配對最近停車場一起看，先決定再出發。",
+            "h1": "🚻🅿️ 波特蘭好泊車的洗手間",
+            "pain": "波特蘭市中心街區短、路邊位搶手，駕車途中突然急尿最怕車停不下來。"
+                    "這頁把洗手間與停車一起看：哪間洗手間附近好停車、停車場距離多遠，"
+                    "一次看清再出發；目前沒有即時車位數字，卡片會標明。",
+            "cta": "📍 用我的位置找波特蘭好泊車的洗手間",
+            "demo": "先看市中心一帶的搜尋結果 →",
+            "source_h": "波特蘭即時車位資料狀態",
+            "source": "查證（2026-12-30）：波特蘭 SmartPark 五座市營停車場沒有公開即時接口，"
+                      "PBOT_Parking 圖層為靜態位置資料；這頁先以地圖資料顯示洗手間、"
+                      "停車場與便利店位置並標明沒有即時數字，出發前請以現場標示為準。",
+        },
+        "en": {
+            "name": "Portland", "other_name": "San Francisco",
+            "title": "Portland Toilet with Parking | Find Parking Near Restrooms in Portland",
+            "desc": "Driving in Portland and need a toilet? Find a Portland toilet with "
+                    "parking downtown, paired with the nearest car park, before you set off.",
+            "h1": "🚻🅿️ Portland toilet with parking",
+            "pain": "Downtown Portland blocks are short and curb spaces go fast; "
+                    "mid-drive, the hard part is stopping the car at all. This page "
+                    "shows toilets and parking together: which nearby toilets are easy "
+                    "to park at and how far the parking is. No live vacancy count is "
+                    "available yet, and cards say so.",
+            "cta": "📍 Find a Portland toilet with parking near me",
+            "demo": "See example results around Downtown Portland →",
+            "source_h": "Live vacancy data status",
+            "source": "Checked 2026-12-30: Portland's five city-run SmartPark garages "
+                    "publish no public live feed and the PBOT_Parking layer is static "
+                    "location data, so this page shows toilets, car parks and "
+                    "convenience stores from map data, labelled as having no live "
+                    "count. Please rely on signs on site.",
+        },
+    },
+    "san-francisco": {
+        "lat": 37.7749, "lon": -122.4194, "other": "los-angeles", "live": "none",
+        "zh": {
+            "name": "舊金山", "other_name": "洛杉磯",
+            "title": "舊金山好泊車的洗手間｜San Francisco Toilet with Parking Park & Pee",
+            "desc": "在舊金山駕車急尿、聯合廣場一帶找不到泊車位？一鍵找舊金山好泊車的洗手間，"
+                    "洗手間配對最近停車場一起看，先決定再出發。",
+            "h1": "🚻🅿️ 舊金山好泊車的洗手間",
+            "pain": "舊金山市中心聯合廣場、市場街一帶車流密集、路邊位一位難求。"
+                    "駕車途中突然急尿，知道洗手間在哪還不夠，車停不下來一樣白費。"
+                    "這頁把洗手間與停車一起看：哪間洗手間附近好停車、停車場距離多遠，"
+                    "一次看清再出發；目前沒有即時車位數字，卡片會標明。",
+            "cta": "📍 用我的位置找舊金山好泊車的洗手間",
+            "demo": "先看聯合廣場一帶的搜尋結果 →",
+            "source_h": "舊金山即時車位資料狀態",
+            "source": "查證（2026-12-30）：舊金山 SFpark 試點已結束，DataSF 的 SFMTA "
+                      "路外停車資料為每月更新的靜態資料，511.org 涵蓋大眾運輸、交通與"
+                      "收費道路而不含停車空位；這頁先以地圖資料顯示位置並標明沒有即時"
+                      "數字，出發前請以現場標示為準。",
+        },
+        "en": {
+            "name": "San Francisco", "other_name": "Los Angeles",
+            "title": "San Francisco Toilet with Parking | Find Parking Near Restrooms in SF",
+            "desc": "Driving in San Francisco and need a toilet? Find a San Francisco "
+                    "toilet with parking near Union Square, paired with the nearest "
+                    "car park, before you set off.",
+            "h1": "🚻🅿️ San Francisco toilet with parking",
+            "pain": "Around Union Square and Market Street, traffic is dense and curb "
+                    "spaces are hard to find. When you suddenly need a toilet mid-drive, "
+                    "knowing where one is does not help if you cannot stop the car. "
+                    "This page shows toilets and parking together: which nearby toilets "
+                    "are easy to park at and how far the parking is. No live vacancy "
+                    "count is available yet, and cards say so.",
+            "cta": "📍 Find a San Francisco toilet with parking near me",
+            "demo": "See example results around Union Square →",
+            "source_h": "Live vacancy data status",
+            "source": "Checked 2026-12-30: the SFpark pilot has ended, DataSF's SFMTA "
+                    "off-street parking data is a monthly static update, and 511.org "
+                    "covers transit, traffic and tolls rather than parking vacancy, so "
+                    "this page shows locations from map data, labelled as having no "
+                    "live count. Please rely on signs on site.",
+        },
+    },
+    "san-diego": {
+        "lat": 32.7157, "lon": -117.1611, "other": "los-angeles", "live": "none",
+        "zh": {
+            "name": "聖地牙哥", "other_name": "洛杉磯",
+            "title": "聖地牙哥好泊車的洗手間｜San Diego Toilet with Parking Park & Pee",
+            "desc": "在聖地牙哥駕車急尿、瓦斯燈區一帶找不到泊車位？一鍵找聖地牙哥好泊車的洗手間，"
+                    "洗手間配對最近停車場一起看，先決定再出發。",
+            "h1": "🚻🅿️ 聖地牙哥好泊車的洗手間",
+            "pain": "聖地牙哥市中心瓦斯燈區一到夜晚與活動日就塞車，停車場入口常常排隊。"
+                    "駕車途中突然急尿，知道洗手間在哪還不夠，車停不下來一樣白費。"
+                    "這頁把洗手間與停車一起看：哪間洗手間附近好停車、停車場距離多遠，"
+                    "一次看清再出發；目前沒有即時車位數字，卡片會標明。",
+            "cta": "📍 用我的位置找聖地牙哥好泊車的洗手間",
+            "demo": "先看瓦斯燈區一帶的搜尋結果 →",
+            "source_h": "聖地牙哥即時車位資料狀態",
+            "source": "查證（2026-12-30）：data.sandiego.gov 只有停車咪錶位置與交易等"
+                      "靜態資料，沒有即時空位；這頁先以地圖資料顯示洗手間、停車場與"
+                      "便利店位置並標明沒有即時數字，出發前請以現場標示為準。",
+        },
+        "en": {
+            "name": "San Diego", "other_name": "Los Angeles",
+            "title": "San Diego Toilet with Parking | Find Parking Near Restrooms in San Diego",
+            "desc": "Driving in San Diego and need a toilet? Find a San Diego toilet "
+                    "with parking near the Gaslamp Quarter, paired with the nearest "
+                    "car park, before you set off.",
+            "h1": "🚻🅿️ San Diego toilet with parking",
+            "pain": "Downtown San Diego around the Gaslamp Quarter jams up on event "
+                    "nights and garage entrances queue. When you suddenly need a toilet "
+                    "mid-drive, knowing where one is does not help if you cannot stop "
+                    "the car. This page shows toilets and parking together: which "
+                    "nearby toilets are easy to park at and how far the parking is. "
+                    "No live vacancy count is available yet, and cards say so.",
+            "cta": "📍 Find a San Diego toilet with parking near me",
+            "demo": "See example results around the Gaslamp Quarter →",
+            "source_h": "Live vacancy data status",
+            "source": "Checked 2026-12-30: data.sandiego.gov publishes meter locations "
+                    "and transactions as static data, with no live vacancy, so this "
+                    "page shows toilets, car parks and convenience stores from map "
+                    "data, labelled as having no live count. Please rely on signs "
+                    "on site.",
+        },
+    },
 }
 
 _FEATURES = {
     "zh": [("🚻 洗手間", "只列公廁及對外開放場所，學校等不對外開放者不列；須消費才可使用的會標明。"),
            ("🚻🅿️ 好泊車的洗手間", "核心功能：洗手間配對最近泊車位，標明泊車位距離洗手間多遠，附近停車場有即時車位資料會一併顯示剩餘車位。"),
            ("🅿️ 泊車位", "路邊泊車位，標示編號、車位數目、收費時段及停泊時限。"),
-           ("🏢🅿️ 停車場", "標示政府／商業停車場及地址，香港、澳門附即時車位資料及更新時間；新加坡 HDB、洛杉磯路邊感測附即時；倫敦、首爾、日本先顯示位置並標明即時資料狀態。"),
+           ("🏢🅿️ 停車場", "標示政府／商業停車場及地址，香港、澳門附即時車位資料及更新時間；新加坡 HDB、洛杉磯路邊感測附即時；倫敦、首爾、日本與美國西岸四城先顯示位置並標明即時資料狀態。"),
            ("🏪 便利店", "品牌加分店或地址，急尿時也是可靠後備。")],
     "en": [("🚻 Toilets", "Public toilets and places open to the public only; schools and other restricted venues are excluded, and purchase-required toilets are labelled."),
            ("🚻🅿️ Toilet with parking", "The core search: each toilet paired with its nearest parking, the walking distance between them, and live spaces left where available."),
            ("🅿️ Parking spaces", "On-street spaces with bay numbers, capacity, paid hours and maximum stay where mapped."),
-           ("🏢🅿️ Car parks", "Government or commercial, with address; Hong Kong and Macau include live vacancy and update time, Singapore HDB and Los Angeles meter sensors include live data; London, Seoul and Japan show locations with live-data status labelled."),
+           ("🏢🅿️ Car parks", "Government or commercial, with address; Hong Kong and Macau include live vacancy and update time, Singapore HDB and Los Angeles meter sensors include live data; London, Seoul, Japan and the US West Coast cities show locations with live-data status labelled."),
            ("🏪 Convenience stores", "Brand plus branch or address — a reliable backup when you need one fast.")],
     "th": [("🚻 ห้องน้ำ", "เฉพาะห้องน้ำสาธารณะและสถานที่ที่เปิดให้บุคคลทั่วไปเข้า โรงเรียนและสถานที่จำกัดสิทธิ์ไม่แสดง ห้องน้ำที่ต้องซื้อสินค้าจะระบุไว้"),
            ("🚻🅿️ ห้องน้ำที่มีที่จอดรถ", "ค้นหาหลัก: ห้องน้ำแต่ละแห่งคู่กับที่จอดรถใกล้ที่สุด บอกระยะเดินระหว่างกัน และที่จอดว่างแบบเรียลไทม์ในเมืองที่มีข้อมูล"),
@@ -2352,6 +2564,10 @@ def render_city(city, lang="zh"):
             "london": "London toilet with parking,find toilet with parking London,parking near restroom London,London car park,TfL car park",
             "seoul": "Seoul toilet with parking,find toilet with parking Seoul,parking near restroom Seoul,Seoul parking",
             "bangkok": "Bangkok toilet with parking,find toilet with parking Bangkok,parking near restroom Bangkok,Bangkok car park,Sukhumvit parking",
+            "seattle": "Seattle toilet with parking,find toilet with parking Seattle,parking near restroom Seattle,Pike Place parking,Seattle car park",
+            "portland": "Portland toilet with parking,find toilet with parking Portland,parking near restroom Portland,downtown Portland parking,Portland car park",
+            "san-francisco": "San Francisco toilet with parking,find toilet with parking San Francisco,parking near restroom San Francisco,Union Square parking,San Francisco car park",
+            "san-diego": "San Diego toilet with parking,find toilet with parking San Diego,parking near restroom San Diego,Gaslamp Quarter parking,San Diego car park",
         }
         city_keywords = _kw.get(city)
     return f"""<!DOCTYPE html>
@@ -2617,13 +2833,13 @@ class Handler(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(u.query)
         _lang = q.get("lang", [""])[0]
         lang = _lang if _lang in ("en", "th", "zh") else ("th" if u.path == "/bangkok" else "zh")
-        if u.path in ("/", "/en", "/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/los-angeles", "/london", "/seoul", "/bangkok", "/advertise"):
+        if u.path in ("/", "/en", "/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/los-angeles", "/london", "/seoul", "/bangkok", "/seattle", "/portland", "/san-francisco", "/san-diego", "/advertise"):
             record_src(u.path, clean_src(q.get("src", [""])[0]))
         if u.path == "/en":
             self._send(200, render_home("en"), "text/html; charset=utf-8")
         elif u.path == "/":
             self._send(200, render_home(lang), "text/html; charset=utf-8")
-        elif u.path in ("/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/los-angeles", "/london", "/seoul", "/bangkok"):
+        elif u.path in ("/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/los-angeles", "/london", "/seoul", "/bangkok", "/seattle", "/portland", "/san-francisco", "/san-diego"):
             self._send(200, render_city(u.path[1:], lang), "text/html; charset=utf-8")
         elif any(u.path == district_path(slug) for slug in PUBLISHED_DISTRICTS):
             slug = u.path.rsplit("/", 1)[1]

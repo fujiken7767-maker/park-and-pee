@@ -354,7 +354,7 @@ class TestSeoAndLandingPages(unittest.TestCase):
         root = ET.fromstring(sm)  # 合法 XML
         locs = [e.text for e in root.iter()
                 if e.tag.endswith("}loc")]
-        self.assertEqual(len(locs), 23 + 2 * len(app.PUBLISHED_DISTRICTS))
+        self.assertEqual(len(locs), 31 + 2 * len(app.PUBLISHED_DISTRICTS))
         for path in ("/", "/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/advertise"):
             self.assertIn(app.SITE_URL + path, locs)
             self.assertIn(app.SITE_URL + path + "?lang=en", locs)
@@ -677,3 +677,66 @@ class TestResultLanguage(unittest.TestCase):
         self.assertIn("3", app.vacancy_text(item, "th"))
         self.assertNotIn("Live", app.vacancy_text(
             {"live": False, "vacancy_status": "closed"}, "th"))
+
+
+class TestUsWestCities(unittest.TestCase):
+    CITIES = {
+        "seattle": (47.6062, -122.3321, "Seattle", "西雅圖", "e-Park"),
+        "portland": (45.5152, -122.6784, "Portland", "波特蘭", "SmartPark"),
+        "san-francisco": (37.7749, -122.4194, "San Francisco", "舊金山", "SFpark"),
+        "san-diego": (32.7157, -117.1611, "San Diego", "聖地牙哥", "data.sandiego.gov"),
+    }
+
+    def test_city_pages_zh_en_no_free_wording(self):
+        for slug, (lat, lon, en_name, zh_name, marker) in self.CITIES.items():
+            self.assertEqual((app.CITIES[slug]["lat"], app.CITIES[slug]["lon"]), (lat, lon))
+            self.assertEqual(app.CITIES[slug]["live"], "none")
+            en = app.render_city(slug, "en")
+            zh = app.render_city(slug, "zh")
+            self.assertIn(f"{en_name} toilet with parking", en)
+            self.assertIn(marker, en)
+            self.assertIn("no live", en)
+            self.assertIn(f"{zh_name}好泊車的洗手間", zh)
+            self.assertIn("沒有即時", zh)
+            for doc in (en, zh):
+                for word in ("免費", "誠實", "honest", "free"):
+                    self.assertNotIn(word, doc.lower() if word.isascii() else doc,
+                                     (slug, word))
+
+    def test_home_links_and_sitemap(self):
+        for lang in ("zh", "en"):
+            home = app.render_home(lang)
+            for slug in self.CITIES:
+                self.assertIn(f'href="/{slug}?lang={lang}"', home)
+        en_home = app.render_home("en")
+        for name in ("Seattle", "Portland", "San Francisco", "San Diego"):
+            self.assertIn(name, en_home)
+        sm = app.render_sitemap()
+        for slug in self.CITIES:
+            self.assertIn(f"https://global.amrie.tw/{slug}</loc>", sm)
+            self.assertIn(f"/{slug}?lang=en", sm)
+
+    def test_region_of_us_west(self):
+        for slug, (lat, lon, *_rest) in self.CITIES.items():
+            self.assertEqual(app.region_of(lat, lon), slug)
+        # SF / LA / San Diego boxes must not swallow each other
+        self.assertEqual(app.region_of(34.0522, -118.2437), "la")
+        self.assertFalse(app.in_san_francisco(34.0522, -118.2437))
+        self.assertFalse(app.in_los_angeles(37.7749, -122.4194))
+        self.assertFalse(app.in_los_angeles(32.7157, -117.1611))
+
+    def test_accessible_filter_at_new_city_coords(self):
+        lat, lon = 47.6062, -122.3321
+        toilets = [
+            {"osm_id": 1, "lat": lat, "lon": lon,
+             "tags": {"amenity": "toilets", "name": "Pike Place Restroom",
+                      "wheelchair": "yes"}},
+            {"osm_id": 2, "lat": lat, "lon": lon,
+             "tags": {"amenity": "toilets", "name": "Other Restroom"}},
+        ], []
+        with mock.patch.object(app, "osm_toilets_and_venues", return_value=toilets):
+            d = app.nearby(lat, lon, "toilet", "en", accessible=True)
+        self.assertEqual(d["region"], "seattle")
+        self.assertFalse(d["live_vacancy_supported"])
+        self.assertEqual([c["name"] for c in d["results"]], ["Pike Place Restroom"])
+        self.assertTrue(all(c["wheelchair"] for c in d["results"]))

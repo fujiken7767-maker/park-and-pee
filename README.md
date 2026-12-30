@@ -16,7 +16,7 @@ The global web app (`global/app.py`, Python standard library only) covers cities
 
 - **Live parking vacancy:** Hong Kong (data.gov.hk), Macau (DSAT), Singapore (data.gov.sg HDB + LTA DataMall), Los Angeles (LADOT meter sensors — vacant meters in real time)
 - **Location edition:** London, Seoul, Tokyo, Osaka, Bangkok (OpenStreetMap base; live sources added city by city where a free official API exists)
-- **US West Coast:** Los Angeles is live; more West Coast cities are in progress
+- **US West Coast (v0.9.0):** five cities live — Los Angeles (live meter vacancy), Seattle, Portland, San Francisco, San Diego. The latter four are location edition for now and say so honestly in the UI; no live vacancy is claimed where no free official API exists yet
 - Five one-tap choices everywhere: toilets / toilet with parking / parking spaces / car parks / convenience stores, plus district SEO pages (e.g. Hong Kong's 18 districts, Macau parishes)
 - API keys are read from environment variables only (`DSAT_APPCODE`, `LTA_ACCOUNT_KEY`, `TFL_APP_KEY`) — never committed
 
@@ -80,7 +80,7 @@ The mobile web app offers five one-tap choices — toilet / toilet with easy par
 - [x] Report-error button on every card + correction overlay queue
 - [x] Google Places hybrid freshness with hard monthly quota cap, OSM fallback
 - [x] Global edition: Hong Kong / Macau / Singapore / Los Angeles live vacancy; London / Seoul / Tokyo / Osaka / Bangkok location edition; English-first UI
-- [ ] US West Coast expansion (Los Angeles live, more cities in progress)
+- [x] US West Coast expansion (v0.9.0: Los Angeles live vacancy; Seattle / Portland / San Francisco / San Diego location edition, honestly labelled)
 - [ ] MOENV official toilet layer
 - [ ] Geocoder (replace the small built-in place list)
 
