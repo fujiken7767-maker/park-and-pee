@@ -306,8 +306,8 @@ class TestSeoAndLandingPages(unittest.TestCase):
                            'hreflang="zh-Hant"', 'hreflang="en"',
                            'hreflang="x-default"', "application/ld+json"):
                 self.assertIn(needle, html_doc, (path, lang, needle))
-            self.assertIn(f'href="{app.SITE_URL}{path}'
-                          + ('?lang=en"' if lang == "en" else '"'), html_doc)
+            self.assertIn(f'rel="canonical" href="{app._page_url(path, lang)}"',
+                          html_doc)
 
     def test_home_keywords_and_city_links(self):
         zh, en = self.pages[("/", "zh")], self.pages[("/", "en")]
@@ -354,10 +354,18 @@ class TestSeoAndLandingPages(unittest.TestCase):
         root = ET.fromstring(sm)  # 合法 XML
         locs = [e.text for e in root.iter()
                 if e.tag.endswith("}loc")]
-        self.assertEqual(len(locs), 31 + 2 * len(app.PUBLISHED_DISTRICTS))
-        for path in ("/", "/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/advertise"):
+        self.assertEqual(len(locs), 33 + 2 * len(app.PUBLISHED_DISTRICTS))
+        # 英文預設：首頁 en 在根路徑、zh 在 /zh；城市預設語言乾淨路徑
+        self.assertIn(app.SITE_URL + "/", locs)
+        self.assertIn(app.SITE_URL + "/zh", locs)
+        for path in ("/hong-kong", "/macau", "/tokyo", "/osaka"):
             self.assertIn(app.SITE_URL + path, locs)
             self.assertIn(app.SITE_URL + path + "?lang=en", locs)
+        for path in ("/singapore", "/advertise"):
+            self.assertIn(app.SITE_URL + path, locs)
+            self.assertIn(app.SITE_URL + path + "?lang=zh", locs)
+        self.assertIn(app.SITE_URL + "/bangkok", locs)  # 泰文預設
+        self.assertIn('hreflang="x-default" href="https://global.amrie.tw/"', sm)
 
 
 class SrcTrackingTest(unittest.TestCase):
@@ -409,8 +417,8 @@ class TestEnglishLanding(unittest.TestCase):
     def test_lang_toggle_both_entries(self):
         for lang in ("zh", "en"):
             doc = app.render_home(lang)
-            self.assertIn('href="/?lang=en"', doc)
-            self.assertIn('href="/?lang=zh"', doc)
+            self.assertIn('href="/"', doc)
+            self.assertIn('href="/zh"', doc)
             self.assertIn("繁體中文", doc)
         self.assertIn("好泊車的洗手間", app.render_home("zh"))
 
@@ -564,7 +572,7 @@ class BangkokTest(unittest.TestCase):
         self.assertIn('/bangkok?lang=zh', app.render_home("zh"))
         self.assertIn('/bangkok?lang=en', app.render_home("en"))
         self.assertIn("ห้องน้ำที่มีที่จอดรถ", app.render_home("th"))
-        self.assertIn("bangkok?lang=th", app.render_sitemap())
+        self.assertIn("https://global.amrie.tw/bangkok</loc>", app.render_sitemap())
         self.assertEqual(app.region_of(13.7466, 100.5347), "bangkok")
         self.assertIn("เรียลไทม์", app.vacancy_text({"live": False}, "th"))
 
@@ -685,6 +693,7 @@ class TestUsWestCities(unittest.TestCase):
         "portland": (45.5152, -122.6784, "Portland", "波特蘭", "SmartPark"),
         "san-francisco": (37.7749, -122.4194, "San Francisco", "舊金山", "SFpark"),
         "san-diego": (32.7157, -117.1611, "San Diego", "聖地牙哥", "data.sandiego.gov"),
+        "las-vegas": (36.1147, -115.1728, "Las Vegas", "拉斯維加斯", "Flash"),
     }
 
     def test_city_pages_zh_en_no_free_wording(self):
@@ -709,12 +718,12 @@ class TestUsWestCities(unittest.TestCase):
             for slug in self.CITIES:
                 self.assertIn(f'href="/{slug}?lang={lang}"', home)
         en_home = app.render_home("en")
-        for name in ("Seattle", "Portland", "San Francisco", "San Diego"):
+        for name in ("Seattle", "Portland", "San Francisco", "San Diego", "Las Vegas"):
             self.assertIn(name, en_home)
         sm = app.render_sitemap()
         for slug in self.CITIES:
             self.assertIn(f"https://global.amrie.tw/{slug}</loc>", sm)
-            self.assertIn(f"/{slug}?lang=en", sm)
+            self.assertIn(f"/{slug}?lang=zh", sm)
 
     def test_region_of_us_west(self):
         for slug, (lat, lon, *_rest) in self.CITIES.items():
@@ -740,3 +749,32 @@ class TestUsWestCities(unittest.TestCase):
         self.assertFalse(d["live_vacancy_supported"])
         self.assertEqual([c["name"] for c in d["results"]], ["Pike Place Restroom"])
         self.assertTrue(all(c["wheelchair"] for c in d["results"]))
+
+
+class TestEnglishDefaultLanding(unittest.TestCase):
+    def test_default_lang_map(self):
+        self.assertEqual(app.default_lang("/"), "en")
+        self.assertEqual(app.default_lang("/hong-kong"), "zh")
+        self.assertEqual(app.default_lang("/macau"), "zh")
+        self.assertEqual(app.default_lang("/bangkok"), "th")
+        for slug in ("los-angeles", "seattle", "portland",
+                     "san-francisco", "san-diego", "las-vegas",
+                     "singapore", "london"):
+            self.assertEqual(app.default_lang("/" + slug), "en", slug)
+
+    def test_canonical_urls(self):
+        self.assertEqual(app._page_url("/", "en"), app.SITE_URL + "/")
+        self.assertEqual(app._page_url("/", "zh"), app.SITE_URL + "/zh")
+        self.assertEqual(app._page_url("/hong-kong", "zh"),
+                         app.SITE_URL + "/hong-kong")
+        self.assertEqual(app._page_url("/hong-kong", "en"),
+                         app.SITE_URL + "/hong-kong?lang=en")
+        self.assertEqual(app._page_url("/las-vegas", "en"),
+                         app.SITE_URL + "/las-vegas")
+        self.assertEqual(app._page_url("/bangkok", "th"),
+                         app.SITE_URL + "/bangkok")
+        en_home = app.render_home("en")
+        self.assertIn(f'rel="canonical" href="{app.SITE_URL}/"', en_home)
+        self.assertIn('hreflang="x-default" href="' + app.SITE_URL + '/"',
+                      en_home)
+        self.assertIn('<html lang="en">', en_home)

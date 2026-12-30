@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.9.0-us-west"
+VERSION = "0.9.2-en-default"
 PORT = int(os.environ.get("PORT", "8080"))
 SITE_URL = os.environ.get("SITE_URL", "https://global.amrie.tw").rstrip("/")
 REPORT_QUEUE = os.environ.get("REPORT_QUEUE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports.jsonl"))
@@ -66,6 +66,8 @@ SEATTLE_BOX = (47.45, 47.75, -122.55, -122.20)
 PORTLAND_BOX = (45.38, 45.65, -122.85, -122.45)
 SF_BOX = (37.65, 37.85, -122.55, -122.35)
 SAN_DIEGO_BOX = (32.55, 32.95, -117.30, -116.95)
+# 拉斯維加斯 rough bbox（2026-12-30 Ken哥拍板基礎版；市營車庫 Flash 系統無公開 API）
+LAS_VEGAS_BOX = (35.95, 36.35, -115.45, -114.95)
 # 澳門 DSAT 即時空位接口（data.gov.mo 開放數據，目錄標示無條件開放、
 # 接口訪問、10 秒更新）：https://dsat.apigateway.data.gov.mo/car_park_maintance
 # APPCODE 公開在 data.gov.mo 資料集詳情「API信息」分頁（免登入免審核，
@@ -158,9 +160,14 @@ def in_san_diego(lat, lon):
     return SAN_DIEGO_BOX[0] <= lat <= SAN_DIEGO_BOX[1] and SAN_DIEGO_BOX[2] <= lon <= SAN_DIEGO_BOX[3]
 
 
+def in_las_vegas(lat, lon):
+    return LAS_VEGAS_BOX[0] <= lat <= LAS_VEGAS_BOX[1] and LAS_VEGAS_BOX[2] <= lon <= LAS_VEGAS_BOX[3]
+
+
 def in_us_west(lat, lon):
     return (in_seattle(lat, lon) or in_portland(lat, lon)
-            or in_san_francisco(lat, lon) or in_san_diego(lat, lon))
+            or in_san_francisco(lat, lon) or in_san_diego(lat, lon)
+            or in_las_vegas(lat, lon))
 
 
 def region_of(lat, lon):
@@ -188,6 +195,8 @@ def region_of(lat, lon):
         return "san-francisco"
     if in_san_diego(lat, lon):
         return "san-diego"
+    if in_las_vegas(lat, lon):
+        return "las-vegas"
     return "other"
 
 
@@ -1608,8 +1617,35 @@ SEO_KEYWORDS_EN = ("find toilet with parking,parking near restroom,restroom with
 SEO_KEYWORDS = SEO_KEYWORDS_ZH  # 相容舊引用
 
 
+# 預設語言：Global 落地頁英文為主（Ken哥 2026-12-30 定版），
+# 城市頁跟當地：港澳繁中、曼谷泰文、美國/新加坡/倫敦英文，
+# 東京/大阪/首爾在地介面未做前維持繁中（不假裝在地語言）。
+DEFAULT_LANG = {
+    "/": "en", "/advertise": "en",
+    "/hong-kong": "zh", "/macau": "zh", "/tokyo": "zh",
+    "/osaka": "zh", "/seoul": "zh", "/bangkok": "th",
+    "/singapore": "en", "/los-angeles": "en", "/london": "en",
+    "/seattle": "en", "/portland": "en", "/san-francisco": "en",
+    "/san-diego": "en", "/las-vegas": "en",
+}
+
+
+def default_lang(path):
+    return DEFAULT_LANG.get(path, "zh")  # 分區頁（港澳）繁中
+
+
 def _page_url(path, lang):
-    return SITE_URL + path + (f"?lang={lang}" if lang in ("en", "th") else "")
+    """canonical URL：預設語言用乾淨路徑，首頁繁中用 /zh，
+    其他語言用 ?lang=。"""
+    if path == "/" and lang == "zh":
+        return SITE_URL + "/zh"
+    if lang == default_lang(path):
+        return SITE_URL + path
+    return SITE_URL + path + f"?lang={lang}"
+
+
+def _rel_url(path, lang):
+    return _page_url(path, lang)[len(SITE_URL):]
 
 
 def seo_head(path, lang, title, description, keywords=None):
@@ -1632,8 +1668,8 @@ def seo_head(path, lang, title, description, keywords=None):
 <meta name="robots" content="index,follow">
 <link rel="canonical" href="{esc(url)}">
 <link rel="alternate" hreflang="zh-Hant" href="{esc(_page_url(path, 'zh'))}">
-<link rel="alternate" hreflang="en" href="{esc(_page_url(path, 'en'))}">
-<link rel="alternate" hreflang="x-default" href="{esc(_page_url(path, 'zh'))}">
+<link rel="alternate" hreflang="en" href="{esc(_page_url(path, 'en'))}">{f'<link rel="alternate" hreflang="th" href="{esc(_page_url(path, "th"))}">' if path == "/bangkok" else ""}
+<link rel="alternate" hreflang="x-default" href="{esc(_page_url(path, default_lang(path)))}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Park &amp; Pee Global">
 <meta property="og:title" content="{esc(title)}">
@@ -1660,6 +1696,7 @@ SITEMAP_PAGES = [("/", "1.0", "daily"), ("/hong-kong", "0.9", "daily"),
                  ("/seoul", "0.8", "daily"), ("/bangkok", "0.9", "daily"),
                  ("/seattle", "0.8", "daily"), ("/portland", "0.8", "daily"),
                  ("/san-francisco", "0.9", "daily"), ("/san-diego", "0.8", "daily"),
+                 ("/las-vegas", "0.8", "daily"),
                  ("/advertise", "0.3", "monthly")]
 
 
@@ -1675,6 +1712,11 @@ def render_sitemap():
                 f'href="{html.escape(_page_url(path, "zh"))}"/>'
                 f'<xhtml:link rel="alternate" hreflang="en" '
                 f'href="{html.escape(_page_url(path, "en"))}"/>'
+                + (f'<xhtml:link rel="alternate" hreflang="th" '
+                   f'href="{html.escape(_page_url(path, "th"))}"/>'
+                   if path == "/bangkok" else "")
+                + f'<xhtml:link rel="alternate" hreflang="x-default" '
+                f'href="{html.escape(_page_url(path, default_lang(path)))}"/>'
                 f"<changefreq>{freq}</changefreq><priority>{prio}</priority></url>")
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
@@ -1687,13 +1729,13 @@ def lang_toggle(path, lang):
     cur = ' aria-current="true" style="font-weight:800;text-decoration:underline"'
     parts = []
     if path == "/bangkok":
-        parts.append(f'<a href="{path}?lang=th"{cur if lang == "th" else ""}>ไทย</a>')
-    parts.append(f'<a href="{path}?lang=en"{cur if lang == "en" else ""}>EN</a>')
-    parts.append(f'<a href="{path}?lang=zh"{cur if lang == "zh" else ""}>繁體中文</a>')
+        parts.append(f'<a href="{_rel_url(path, "th")}"{cur if lang == "th" else ""}>ไทย</a>')
+    parts.append(f'<a href="{_rel_url(path, "en")}"{cur if lang == "en" else ""}>EN</a>')
+    parts.append(f'<a href="{_rel_url(path, "zh")}"{cur if lang == "zh" else ""}>繁體中文</a>')
     return '<nav class="lang">' + " · ".join(parts) + "</nav>"
 
 
-def render_home(lang="zh"):
+def render_home(lang="en"):
     zh = lang == "zh"
     buttons = "".join(
         f'<button class="kind{" active" if k == "toilet_parking" else ""}" data-kind="{k}">'
@@ -1737,6 +1779,7 @@ def render_home(lang="zh"):
         "portland_page": "🇺🇸 波特蘭" if zh else "🇺🇸 Portland",
         "sf_page": "🇺🇸 舊金山" if zh else "🇺🇸 San Francisco",
         "sd_page": "🇺🇸 聖地牙哥" if zh else "🇺🇸 San Diego",
+        "lv_page": "🇺🇸 拉斯維加斯" if zh else "🇺🇸 Las Vegas",
         "cities_h": "即時車位城市與新城市" if zh else "Live-vacancy cities & new cities",
     }
     if lang == "th":
@@ -1807,7 +1850,8 @@ Directions and go.</li></ol>
 <a href="/seattle?lang=en" style="color:#0f766e;font-weight:700">🇺🇸 Seattle</a> ·
 <a href="/portland?lang=en" style="color:#0f766e;font-weight:700">🇺🇸 Portland</a> ·
 <a href="/san-francisco?lang=en" style="color:#0f766e;font-weight:700">🇺🇸 San Francisco</a> ·
-<a href="/san-diego?lang=en" style="color:#0f766e;font-weight:700">🇺🇸 San Diego</a>
+<a href="/san-diego?lang=en" style="color:#0f766e;font-weight:700">🇺🇸 San Diego</a> ·
+<a href="/las-vegas?lang=en" style="color:#0f766e;font-weight:700">🇺🇸 Las Vegas</a>
 — US West Coast toilets paired with parking from map data; no live vacancy count yet.<br>
 <a href="/london?lang=en" style="color:#0f766e;font-weight:700">🇬🇧 London</a> ·
 <a href="/seoul?lang=en" style="color:#0f766e;font-weight:700">🇰🇷 Seoul</a> ·
@@ -1870,7 +1914,7 @@ footer a{{color:#52606d}}
 <button id="locate">{t['locate']}</button>
 <div id="out"></div>
 <h2 style="font-size:19px;margin:18px 0 8px">{t['cities_h']}</h2>
-<nav class="citylinks"><a href="/hong-kong?lang={lang}">{t['hk_page']}</a><a href="/macau?lang={lang}">{t['mo_page']}</a><a href="/singapore?lang={lang}">{t['sg_page']}</a><a href="/tokyo?lang={lang}">{t['tokyo_page']}</a><a href="/osaka?lang={lang}">{t['osaka_page']}</a><a href="/los-angeles?lang={lang}">{t['la_page']}</a><a href="/london?lang={lang}">{t['london_page']}</a><a href="/seoul?lang={lang}">{t['seoul_page']}</a><a href="/bangkok?lang={lang if lang in ("en","zh") else "th"}">{t['bangkok_page']}</a><a href="/seattle?lang={lang if lang in ("en","zh") else "en"}">{t['seattle_page']}</a><a href="/portland?lang={lang if lang in ("en","zh") else "en"}">{t['portland_page']}</a><a href="/san-francisco?lang={lang if lang in ("en","zh") else "en"}">{t['sf_page']}</a><a href="/san-diego?lang={lang if lang in ("en","zh") else "en"}">{t['sd_page']}</a></nav>
+<nav class="citylinks"><a href="/hong-kong?lang={lang}">{t['hk_page']}</a><a href="/macau?lang={lang}">{t['mo_page']}</a><a href="/singapore?lang={lang}">{t['sg_page']}</a><a href="/tokyo?lang={lang}">{t['tokyo_page']}</a><a href="/osaka?lang={lang}">{t['osaka_page']}</a><a href="/los-angeles?lang={lang}">{t['la_page']}</a><a href="/london?lang={lang}">{t['london_page']}</a><a href="/seoul?lang={lang}">{t['seoul_page']}</a><a href="/bangkok?lang={lang if lang in ("en","zh") else "th"}">{t['bangkok_page']}</a><a href="/seattle?lang={lang if lang in ("en","zh") else "en"}">{t['seattle_page']}</a><a href="/portland?lang={lang if lang in ("en","zh") else "en"}">{t['portland_page']}</a><a href="/san-francisco?lang={lang if lang in ("en","zh") else "en"}">{t['sf_page']}</a><a href="/san-diego?lang={lang if lang in ("en","zh") else "en"}">{t['sd_page']}</a><a href="/las-vegas?lang={lang if lang in ("en","zh") else "en"}">{t['lv_page']}</a></nav>
 {en_landing if not zh else ""}
 <section class="box"><strong>✉️ {t['email_title']}</strong>
 <input id="email" type="email" placeholder="{t['email_ph']}" autocomplete="email">
@@ -2517,13 +2561,54 @@ CITIES = {
                     "on site.",
         },
     },
+    "las-vegas": {
+        "lat": 36.1147, "lon": -115.1728, "other": "los-angeles", "live": "none",
+        "zh": {
+            "name": "拉斯維加斯", "other_name": "洛杉磯",
+            "title": "拉斯維加斯好泊車的洗手間｜Las Vegas Toilet with Parking Park & Pee",
+            "desc": "在拉斯維加斯駕車急尿、賭城大道一帶找不到泊車位？一鍵找拉斯維加斯好泊車的洗手間，"
+                    "洗手間配對最近停車場一起看，先決定再出發。",
+            "h1": "🚻🅿️ 拉斯維加斯好泊車的洗手間",
+            "pain": "拉斯維加斯賭城大道一到夜晚與活動日就塞車，停車場入口常常排隊。"
+                    "駕車途中突然急尿，知道洗手間在哪還不夠，車停不下來一樣白費。"
+                    "這頁把洗手間與停車一起看：哪間洗手間附近好停車、停車場距離多遠，"
+                    "一次看清再出發；目前沒有即時車位數字，卡片會標明。",
+            "cta": "📍 用我的位置找拉斯維加斯好泊車的洗手間",
+            "demo": "先看賭城大道一帶的搜尋結果 →",
+            "source_h": "拉斯維加斯即時車位資料狀態",
+            "source": "查證（2026-12-30）：拉斯維加斯市營停車場使用 Flash 系統，"
+                      "沒有公開即時接口；這頁先以地圖資料顯示洗手間、停車場與"
+                      "便利店位置並標明沒有即時數字，出發前請以現場標示為準。",
+        },
+        "en": {
+            "name": "Las Vegas", "other_name": "Los Angeles",
+            "title": "Las Vegas Toilet with Parking | Find Parking Near Restrooms in Las Vegas",
+            "desc": "Driving in Las Vegas and need a toilet? Find a Las Vegas toilet "
+                    "with parking near the Strip, paired with the nearest car park, "
+                    "before you set off.",
+            "h1": "🚻🅿️ Las Vegas toilet with parking",
+            "pain": "The Las Vegas Strip jams up on event nights and garage entrances "
+                    "queue. When you suddenly need a toilet mid-drive, knowing where "
+                    "one is does not help if you cannot stop the car. This page shows "
+                    "toilets and parking together: which nearby toilets are easy to "
+                    "park at and how far the parking is. No live vacancy count is "
+                    "available yet, and cards say so.",
+            "cta": "📍 Find a Las Vegas toilet with parking near me",
+            "demo": "See example results around the Strip →",
+            "source_h": "Live vacancy data status",
+            "source": "Checked 2026-12-30: Las Vegas city garages run on the Flash "
+                    "system with no public live feed, so this page shows toilets, "
+                    "car parks and convenience stores from map data, labelled as "
+                    "having no live count. Please rely on signs on site.",
+        },
+    },
 }
 
 _FEATURES = {
     "zh": [("🚻 洗手間", "只列公廁及對外開放場所，學校等不對外開放者不列；須消費才可使用的會標明。"),
            ("🚻🅿️ 好泊車的洗手間", "核心功能：洗手間配對最近泊車位，標明泊車位距離洗手間多遠，附近停車場有即時車位資料會一併顯示剩餘車位。"),
            ("🅿️ 泊車位", "路邊泊車位，標示編號、車位數目、收費時段及停泊時限。"),
-           ("🏢🅿️ 停車場", "標示政府／商業停車場及地址，香港、澳門附即時車位資料及更新時間；新加坡 HDB、洛杉磯路邊感測附即時；倫敦、首爾、日本與美國西岸四城先顯示位置並標明即時資料狀態。"),
+           ("🏢🅿️ 停車場", "標示政府／商業停車場及地址，香港、澳門附即時車位資料及更新時間；新加坡 HDB、洛杉磯路邊感測附即時；倫敦、首爾、日本與美國西岸城市先顯示位置並標明即時資料狀態。"),
            ("🏪 便利店", "品牌加分店或地址，急尿時也是可靠後備。")],
     "en": [("🚻 Toilets", "Public toilets and places open to the public only; schools and other restricted venues are excluded, and purchase-required toilets are labelled."),
            ("🚻🅿️ Toilet with parking", "The core search: each toilet paired with its nearest parking, the walking distance between them, and live spaces left where available."),
@@ -2568,6 +2653,7 @@ def render_city(city, lang="zh"):
             "portland": "Portland toilet with parking,find toilet with parking Portland,parking near restroom Portland,downtown Portland parking,Portland car park",
             "san-francisco": "San Francisco toilet with parking,find toilet with parking San Francisco,parking near restroom San Francisco,Union Square parking,San Francisco car park",
             "san-diego": "San Diego toilet with parking,find toilet with parking San Diego,parking near restroom San Diego,Gaslamp Quarter parking,San Diego car park",
+            "las-vegas": "Las Vegas toilet with parking,find toilet with parking Las Vegas,parking near restroom Las Vegas,Las Vegas Strip parking,Las Vegas car park",
         }
         city_keywords = _kw.get(city)
     return f"""<!DOCTYPE html>
@@ -2770,7 +2856,7 @@ Map data © OpenStreetMap contributors (ODbL). {src_en} Data provided as-is; ple
 </body></html>"""
 
 
-def render_advertise(lang="zh"):
+def render_advertise(lang="en"):
     # Ken哥 2026-12-29 23:58 定版：先只留業務合作聯絡信箱，
     # 不做自助置頂結帳、不放價格方案，金流等有人用再說。
     zh = lang == "zh"
@@ -2832,14 +2918,16 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         _lang = q.get("lang", [""])[0]
-        lang = _lang if _lang in ("en", "th", "zh") else ("th" if u.path == "/bangkok" else "zh")
-        if u.path in ("/", "/en", "/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/los-angeles", "/london", "/seoul", "/bangkok", "/seattle", "/portland", "/san-francisco", "/san-diego", "/advertise"):
+        lang = _lang if _lang in ("en", "th", "zh") else default_lang(u.path)
+        if u.path in ("/", "/en", "/zh", "/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/los-angeles", "/london", "/seoul", "/bangkok", "/seattle", "/portland", "/san-francisco", "/san-diego", "/las-vegas", "/advertise"):
             record_src(u.path, clean_src(q.get("src", [""])[0]))
         if u.path == "/en":
             self._send(200, render_home("en"), "text/html; charset=utf-8")
+        elif u.path == "/zh":
+            self._send(200, render_home("zh"), "text/html; charset=utf-8")
         elif u.path == "/":
             self._send(200, render_home(lang), "text/html; charset=utf-8")
-        elif u.path in ("/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/los-angeles", "/london", "/seoul", "/bangkok", "/seattle", "/portland", "/san-francisco", "/san-diego"):
+        elif u.path in ("/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/los-angeles", "/london", "/seoul", "/bangkok", "/seattle", "/portland", "/san-francisco", "/san-diego", "/las-vegas"):
             self._send(200, render_city(u.path[1:], lang), "text/html; charset=utf-8")
         elif any(u.path == district_path(slug) for slug in PUBLISHED_DISTRICTS):
             slug = u.path.rsplit("/", 1)[1]
