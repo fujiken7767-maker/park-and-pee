@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.12.0-sea-cities"
+VERSION = "0.12.1-no-cookie-note"
 PORT = int(os.environ.get("PORT", "8080"))
 SITE_URL = os.environ.get("SITE_URL", "https://global.amrie.tw").rstrip("/")
 REPORT_QUEUE = os.environ.get("REPORT_QUEUE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports.jsonl"))

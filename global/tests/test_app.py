@@ -892,3 +892,17 @@ class TestSeaCities(unittest.TestCase):
             cards = app.extra_cards(-6.1754, 106.8272, 1200, "id", time.time() + 9, "pharmacy")
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0]["name"], "Apotek Test")
+
+
+class TestNoCookieNote(unittest.TestCase):
+    """2027-01-01 Ken哥明令：頁尾不寫 cookie/統計說明句，功能照常不寫頁面。"""
+    def test_no_cookie_or_stats_note_visible(self):
+        pages = [app.render_home(l) for l in ("en", "zh", "th", "id", "vi", "fil")]
+        pages += [app.render_city(s, app.default_lang("/" + s))
+                  for s in ("hong-kong", "macau", "bangkok", "jakarta", "manila", "las-vegas")]
+        pages.append(app.render_advertise("en"))
+        pages.append(app.render_advertise("zh"))
+        for doc in pages:
+            low = doc.lower()
+            for bad in ("cookie", "analytics", "tracking", "統計", "訪客記錄"):
+                self.assertNotIn(bad, low if bad.isascii() else doc)
