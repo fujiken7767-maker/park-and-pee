@@ -354,7 +354,7 @@ class TestSeoAndLandingPages(unittest.TestCase):
         root = ET.fromstring(sm)  # 合法 XML
         locs = [e.text for e in root.iter()
                 if e.tag.endswith("}loc")]
-        self.assertEqual(len(locs), 33 + 2 * len(app.PUBLISHED_DISTRICTS))
+        self.assertEqual(len(locs), 45 + 2 * len(app.PUBLISHED_DISTRICTS))  # +東南亞四城×3語
         # 英文預設：首頁 en 在根路徑、zh 在 /zh；城市預設語言乾淨路徑
         self.assertIn(app.SITE_URL + "/", locs)
         self.assertIn(app.SITE_URL + "/zh", locs)
@@ -579,7 +579,7 @@ class BangkokTest(unittest.TestCase):
 
 class TestSeoDistricts(unittest.TestCase):
     def test_published_districts_render(self):
-        self.assertEqual(len(app.PUBLISHED_DISTRICTS), 8)
+        self.assertEqual(len(app.PUBLISHED_DISTRICTS), 20)
         for slug in app.PUBLISHED_DISTRICTS:
             for lang in ("zh", "en"):
                 doc = app.render_district(slug, lang)
@@ -785,9 +785,9 @@ class TestPitStopExtraKinds(unittest.TestCase):
         self.assertEqual(app.KINDS, ["toilet", "toilet_parking", "parking_space",
                                      "parking", "convenience"])
         self.assertEqual(app.EXTRA_KINDS, ["charging", "pharmacy", "clinic"])
-        self.assertEqual(app.KIND_LABEL["charging"][1:], ("充電站", "EV charging", "สถานีชาร์จรถยนต์ไฟฟ้า"))
-        self.assertEqual(app.KIND_LABEL["pharmacy"][1:], ("藥局", "Pharmacy", "ร้านขายยา"))
-        self.assertEqual(app.KIND_LABEL["clinic"][1:], ("診所", "Clinic", "คลินิก"))
+        self.assertEqual(app.KIND_LABEL["charging"][1:4], ("充電站", "EV charging", "สถานีชาร์จรถยนต์ไฟฟ้า"))
+        self.assertEqual(app.KIND_LABEL["pharmacy"][1:4], ("藥局", "Pharmacy", "ร้านขายยา"))
+        self.assertEqual(app.KIND_LABEL["clinic"][1:4], ("診所", "Clinic", "คลินิก"))
 
     def test_home_urgent_row_and_brand_core_default(self):
         for lang, brand, urgent in (("en", "PitStop by AMRIE", "EV charging"),
@@ -837,3 +837,58 @@ class TestPitStopExtraKinds(unittest.TestCase):
         with mock.patch.object(app, "osm_extra", return_value=pts2):
             d2 = app.nearby(22.298, 114.172, "clinic", "zh")
         self.assertIn("營業時間 Mo-Fr 09:00-18:00", d2["results"][0]["desc"])
+
+
+class TestSeaCities(unittest.TestCase):
+    """東南亞大城（2027-01-01 Ken哥定版）：當地語言預設＋中英切換，OSM 基礎版無即時。"""
+    CITIES = {"jakarta": (-6.1754, 106.8272, "id", "Toilet dengan parkir"),
+              "ho-chi-minh-city": (10.7725, 106.6980, "vi", "Nhà vệ sinh có bãi đỗ xe"),
+              "hanoi": (21.0285, 105.8542, "vi", "Nhà vệ sinh có bãi đỗ xe"),
+              "manila": (14.5826, 120.9787, "fil", "Palikuran na may paradahan")}
+
+    def test_local_default_and_zh_en_pages(self):
+        for slug, (lat, lon, lang, needle) in self.CITIES.items():
+            self.assertEqual(app.default_lang("/" + slug), lang)
+            self.assertEqual(app._page_url("/" + slug, lang), app.SITE_URL + "/" + slug)
+            doc = app.render_city(slug, lang)
+            self.assertIn(needle, doc)
+            self.assertIn(f'hreflang="{lang}"', doc)
+            self.assertIn("/advertise", doc)
+            for other in ("zh", "en"):
+                page = app.render_city(slug, other)
+                self.assertIn("Park &amp; Pee" if other == "en" else "好泊車的洗手間", page)
+            for bad in ("免費", "诚实", "誠實", "honest", "free toilet"):
+                self.assertNotIn(bad, doc.lower() if bad.isascii() else doc)
+            self.assertEqual(app.region_of(lat, lon), slug)
+
+    def test_home_links_sitemap_and_labels(self):
+        for lang in ("en", "zh", "id", "vi", "fil"):
+            home = app.render_home(lang)
+            for slug in self.CITIES:
+                self.assertIn("/" + slug, home)
+            self.assertIn('class="kind active" data-kind="toilet_parking"', home)
+        sm = app.render_sitemap()
+        for slug in self.CITIES:
+            self.assertIn(f"https://global.amrie.tw/{slug}</loc>", sm)
+        self.assertEqual(app.KIND_LABEL["toilet"][4:], ("Toilet", "Nhà vệ sinh", "Palikuran"))
+        self.assertIn("♿ Toilet aksesibel", app.render_home("id"))
+        self.assertIn("♿ Nhà vệ sinh tiếp cận", app.render_home("vi"))
+        self.assertIn("♿ Accessible na palikuran", app.render_home("fil"))
+
+    def test_no_live_honest_and_sparse_helpers(self):
+        for slug, (lat, lon, lang, _n) in self.CITIES.items():
+            with mock.patch.object(app, "_osm_parking_cards", return_value=[]):
+                cards, note = app.parking_cards(lat, lon, 1200, lang, time.time() + 9)
+            self.assertEqual(cards, [])
+            self.assertTrue(note)
+            d = app.nearby(lat, lon, "parking", lang) if False else None
+        self.assertTrue(app.is_accessible({"toilets:wheelchair": "yes"}))
+        # healthcare 替代標籤去重
+        pts = [{"osm_id": "node/9", "lat": -6.175, "lon": 106.827,
+                "tags": {"healthcare": "pharmacy", "name": "Apotek Test"}},
+               {"osm_id": "node/9", "lat": -6.175, "lon": 106.827,
+                "tags": {"amenity": "pharmacy", "name": "Apotek Test"}}]
+        with mock.patch.object(app, "osm_extra", return_value=pts):
+            cards = app.extra_cards(-6.1754, 106.8272, 1200, "id", time.time() + 9, "pharmacy")
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0]["name"], "Apotek Test")

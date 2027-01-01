@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.10.0-pitstop-ev-pharmacy"
+VERSION = "0.12.0-sea-cities"
 PORT = int(os.environ.get("PORT", "8080"))
 SITE_URL = os.environ.get("SITE_URL", "https://global.amrie.tw").rstrip("/")
 REPORT_QUEUE = os.environ.get("REPORT_QUEUE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports.jsonl"))
@@ -68,6 +68,12 @@ SF_BOX = (37.65, 37.85, -122.55, -122.35)
 SAN_DIEGO_BOX = (32.55, 32.95, -117.30, -116.95)
 # 拉斯維加斯 rough bbox（2026-12-30 Ken哥拍板基礎版；市營車庫 Flash 系統無公開 API）
 LAS_VEGAS_BOX = (35.95, 36.35, -115.45, -114.95)
+# 東南亞大城 rough bbox（2027-01-01 Ken哥定版補齊：當地語言預設＋中英切換，
+# OSM 基礎版、無即時空位老實標；雅加達印尼文、胡志明/河內越南文、馬尼拉菲律賓文）
+JAKARTA_BOX = (-6.37, -6.08, 106.68, 106.97)
+HCMC_BOX = (10.65, 10.90, 106.55, 106.85)
+HANOI_BOX = (20.95, 21.12, 105.75, 105.95)
+MANILA_BOX = (14.45, 14.75, 120.90, 121.10)
 # 澳門 DSAT 即時空位接口（data.gov.mo 開放數據，目錄標示無條件開放、
 # 接口訪問、10 秒更新）：https://dsat.apigateway.data.gov.mo/car_park_maintance
 # APPCODE 公開在 data.gov.mo 資料集詳情「API信息」分頁（免登入免審核，
@@ -99,16 +105,19 @@ KINDS = ["toilet", "toilet_parking", "parking_space", "parking", "convenience"]
 # 與五功能同列但不取代核心預設（好泊車的洗手間仍預設選中）。
 EXTRA_KINDS = ["charging", "pharmacy", "clinic"]
 ALL_KINDS = KINDS + EXTRA_KINDS
+# 欄位順序：icon, zh, en, th, id, vi, fil（每城市當地語言預設＋中英切換，
+# Ken哥 2027-01-01 定版，不做全語言）
 KIND_LABEL = {
-    "toilet": ("🚻", "洗手間", "Toilets", "ห้องน้ำ"),
-    "toilet_parking": ("🚻🅿️", "好泊車的洗手間", "Toilet with parking", "ห้องน้ำที่มีที่จอดรถ"),
-    "parking_space": ("🅿️", "泊車位", "Parking spaces", "ช่องจอดรถ"),
-    "parking": ("🏢🅿️", "停車場", "Car parks", "ลานจอดรถ"),
-    "convenience": ("🏪", "便利店", "Convenience stores", "ร้านสะดวกซื้อ"),
-    "charging": ("⚡", "充電站", "EV charging", "สถานีชาร์จรถยนต์ไฟฟ้า"),
-    "pharmacy": ("💊", "藥局", "Pharmacy", "ร้านขายยา"),
-    "clinic": ("🏥", "診所", "Clinic", "คลินิก"),
+    "toilet": ("🚻", "洗手間", "Toilets", "ห้องน้ำ", "Toilet", "Nhà vệ sinh", "Palikuran"),
+    "toilet_parking": ("🚻🅿️", "好泊車的洗手間", "Toilet with parking", "ห้องน้ำที่มีที่จอดรถ", "Toilet dengan parkir", "Nhà vệ sinh có bãi đỗ xe", "Palikuran na may paradahan"),
+    "parking_space": ("🅿️", "泊車位", "Parking spaces", "ช่องจอดรถ", "Tempat parkir", "Chỗ đỗ xe", "Espasyo sa paradahan"),
+    "parking": ("🏢🅿️", "停車場", "Car parks", "ลานจอดรถ", "Area parkir", "Bãi đỗ xe", "Lugar ng paradahan"),
+    "convenience": ("🏪", "便利店", "Convenience stores", "ร้านสะดวกซื้อ", "Minimarket", "Cửa hàng tiện lợi", "Convenience store"),
+    "charging": ("⚡", "充電站", "EV charging", "สถานีชาร์จรถยนต์ไฟฟ้า", "Stasiun pengisian EV", "Trạm sạc xe điện", "Istasyon ng pag-charge ng EV"),
+    "pharmacy": ("💊", "藥局", "Pharmacy", "ร้านขายยา", "Apotek", "Nhà thuốc", "Botika"),
+    "clinic": ("🏥", "診所", "Clinic", "คลินิก", "Klinik", "Phòng khám", "Klinika"),
 }
+KIND_LANG_INDEX = {"zh": 1, "en": 2, "th": 3, "id": 4, "vi": 5, "fil": 6}
 STREET_PARKING = {"street_side", "lane", "on_street", "street"}
 
 
@@ -171,6 +180,27 @@ def in_las_vegas(lat, lon):
     return LAS_VEGAS_BOX[0] <= lat <= LAS_VEGAS_BOX[1] and LAS_VEGAS_BOX[2] <= lon <= LAS_VEGAS_BOX[3]
 
 
+def in_jakarta(lat, lon):
+    return JAKARTA_BOX[0] <= lat <= JAKARTA_BOX[1] and JAKARTA_BOX[2] <= lon <= JAKARTA_BOX[3]
+
+
+def in_hcmc(lat, lon):
+    return HCMC_BOX[0] <= lat <= HCMC_BOX[1] and HCMC_BOX[2] <= lon <= HCMC_BOX[3]
+
+
+def in_hanoi(lat, lon):
+    return HANOI_BOX[0] <= lat <= HANOI_BOX[1] and HANOI_BOX[2] <= lon <= HANOI_BOX[3]
+
+
+def in_manila(lat, lon):
+    return MANILA_BOX[0] <= lat <= MANILA_BOX[1] and MANILA_BOX[2] <= lon <= MANILA_BOX[3]
+
+
+def in_sea_cities(lat, lon):
+    return (in_jakarta(lat, lon) or in_hcmc(lat, lon)
+            or in_hanoi(lat, lon) or in_manila(lat, lon))
+
+
 def in_us_west(lat, lon):
     return (in_seattle(lat, lon) or in_portland(lat, lon)
             or in_san_francisco(lat, lon) or in_san_diego(lat, lon)
@@ -204,6 +234,14 @@ def region_of(lat, lon):
         return "san-diego"
     if in_las_vegas(lat, lon):
         return "las-vegas"
+    if in_jakarta(lat, lon):
+        return "jakarta"
+    if in_hcmc(lat, lon):
+        return "ho-chi-minh-city"
+    if in_hanoi(lat, lon):
+        return "hanoi"
+    if in_manila(lat, lon):
+        return "manila"
     return "other"
 
 
@@ -353,19 +391,19 @@ _PURCHASE_AMENITY = {"cafe", "restaurant", "fast_food", "bar"}
 
 
 _VENUE_LABEL = {
-    "public": ("公廁", "Public toilet", "ห้องน้ำสาธารณะ"),
-    "convenience": ("便利店", "Convenience store", "ร้านสะดวกซื้อ"),
-    "fuel": ("油站", "Petrol station", "ปั๊มน้ำมัน"),
-    "police": ("警署", "Police station", "สถานีตำรวจ"),
-    "station": ("車站", "Station", "สถานี"),
-    "mall": ("商場", "Shopping mall", "ห้างสรรพสินค้า"),
-    "restaurant": ("食肆", "Restaurant", "ร้านอาหาร"),
-    "supermarket": ("超市", "Supermarket", "ซูเปอร์มาร์เก็ต"),
-    "market": ("街市", "Market", "ตลาด"),
-    "library": ("圖書館", "Library", "ห้องสมุด"),
-    "park": ("公園公廁", "Park toilet", "ห้องน้ำในสวนสาธารณะ"),
+    "public": ("公廁", "Public toilet", "ห้องน้ำสาธารณะ", "Toilet umum", "Nhà vệ sinh công cộng", "Pampublikong palikuran"),
+    "convenience": ("便利店", "Convenience store", "ร้านสะดวกซื้อ", "Minimarket", "Cửa hàng tiện lợi", "Convenience store"),
+    "fuel": ("油站", "Petrol station", "ปั๊มน้ำมัน", "SPBU", "Trạm xăng", "Gasolinahan"),
+    "police": ("警署", "Police station", "สถานีตำรวจ", "Kantor polisi", "Đồn công an", "Istasyon ng pulis"),
+    "station": ("車站", "Station", "สถานี", "Stasiun", "Nhà ga", "Istasyon"),
+    "mall": ("商場", "Shopping mall", "ห้างสรรพสินค้า", "Mal", "Trung tâm thương mại", "Mall"),
+    "restaurant": ("食肆", "Restaurant", "ร้านอาหาร", "Restoran", "Nhà hàng", "Restawran"),
+    "supermarket": ("超市", "Supermarket", "ซูเปอร์มาร์เก็ต", "Supermarket", "Siêu thị", "Supermarket"),
+    "market": ("街市", "Market", "ตลาด", "Pasar", "Chợ", "Palengke"),
+    "library": ("圖書館", "Library", "ห้องสมุด", "Perpustakaan", "Thư viện", "Aklatan"),
+    "park": ("公園公廁", "Park toilet", "ห้องน้ำในสวนสาธารณะ", "Toilet taman", "Nhà vệ sinh công viên", "Palikuran sa parke"),
 }
-_LI = {"zh": 0, "en": 1, "th": 2}
+_LI = {"zh": 0, "en": 1, "th": 2, "id": 3, "vi": 4, "fil": 5}
 
 
 def toilet_desc(tags, venues, lat, lon, lang="zh"):
@@ -385,12 +423,12 @@ def toilet_desc(tags, venues, lat, lon, lang="zh"):
     def venue(key):
         label = _VENUE_LABEL[key][li]
         primary, local = pick_name(vt, lang, label)
-        if not vlocal and not vt.get("name:en") and not vt.get("name:th"):
+        if not vlocal and not vt.get("name:en") and not vt.get("name:th") and not vt.get("name:" + lang):
             primary, local = label, None
         return label, primary, local
 
-    def desc3(zh, en, th):
-        return (zh, en, th)[li]
+    def desc3(zh, en, th, id_="", vi="", fil=""):
+        return (zh, en, th, id_ or en, vi or en, fil or en)[li]
 
     if any(w in name for w in ("公廁", "公共廁所")) or "public toilet" in name.lower() \
             or "sanitário público" in name.lower():
@@ -399,7 +437,10 @@ def toilet_desc(tags, venues, lat, lon, lang="zh"):
         return (label, primary, local,
                 desc3(f"🚻 {primary}，到場留意 🚻 標誌",
                       "Public toilet; look for toilet signs on site",
-                      "ห้องน้ำสาธารณะ มองหาป้ายห้องน้ำหน้างาน"),
+                      "ห้องน้ำสาธารณะ มองหาป้ายห้องน้ำหน้างาน",
+                      "Toilet umum; cari tanda toilet di lokasi",
+                      "Nhà vệ sinh công cộng; tìm biển chỉ dẫn tại chỗ",
+                      "Pampublikong palikuran; hanapin ang karatula sa lugar"),
                 str(tags.get("fee") or "").lower() == "yes")
     checks = [
         ("convenience", shop == "convenience" or any(k in probe for k in
@@ -419,33 +460,63 @@ def toilet_desc(tags, venues, lat, lon, lang="zh"):
     _DESC = {
         "convenience": ("🏪 {n} 的洗手間，入店向店員查詢位置",
                         "Toilet inside the convenience store; ask the staff",
-                        "ห้องน้ำในร้านสะดวกซื้อ ถามพนักงานได้เลย"),
+                        "ห้องน้ำในร้านสะดวกซื้อ ถามพนักงานได้เลย",
+                        "Toilet di minimarket; tanya petugas",
+                        "Nhà vệ sinh trong cửa hàng tiện lợi; hỏi nhân viên",
+                        "Palikuran sa convenience store; magtanong sa staff"),
         "fuel": ("⛽ {n} 的洗手間，通常在油站大樓旁或後方，留意 🚻 標誌",
                  "Toilet at the petrol station; usually beside or behind the station building",
-                 "ห้องน้ำที่ปั๊มน้ำมัน มักอยู่ข้างหรือหลังอาคารปั๊ม"),
+                 "ห้องน้ำที่ปั๊มน้ำมัน มักอยู่ข้างหรือหลังอาคารปั๊ม",
+                 "Toilet di SPBU; biasanya di samping atau belakang bangunan",
+                 "Nhà vệ sinh tại trạm xăng; thường ở cạnh hoặc sau tòa nhà trạm",
+                 "Palikuran sa gasolinahan; karaniwang nasa tabi o likod ng gusali"),
         "police": ("👮 {n} 開放的洗手間，入內向值班人員查詢",
                    "Public toilet at the police station; ask the officer on duty",
-                   "ห้องน้ำสาธารณะที่สถานีตำรวจ ถามเจ้าหน้าที่เวรได้เลย"),
+                   "ห้องน้ำสาธารณะที่สถานีตำรวจ ถามเจ้าหน้าที่เวรได้เลย",
+                   "Toilet umum di kantor polisi; tanya petugas jaga",
+                   "Nhà vệ sinh công cộng tại đồn công an; hỏi cán bộ trực",
+                   "Pampublikong palikuran sa istasyon ng pulis; magtanong sa naka-duty"),
         "station": ("🚉 {n} 的洗手間，在大堂留意 🚻 標誌指示",
                     "Toilet inside the station; follow the signs in the concourse",
-                    "ห้องน้ำในสถานี ตามป้ายในโถงสถานี"),
+                    "ห้องน้ำในสถานี ตามป้ายในโถงสถานี",
+                    "Toilet di stasiun; ikuti tanda di area stasiun",
+                    "Nhà vệ sinh trong nhà ga; theo biển chỉ dẫn",
+                    "Palikuran sa istasyon; sundan ang mga karatula"),
         "mall": ("🛍️ {n} 內的洗手間，留意樓層 🚻 標誌",
                  "Toilet inside the shopping mall; follow floor signs",
-                 "ห้องน้ำในห้างสรรพสินค้า ตามป้ายบอกชั้น"),
+                 "ห้องน้ำในห้างสรรพสินค้า ตามป้ายบอกชั้น",
+                 "Toilet di mal; ikuti tanda tiap lantai",
+                 "Nhà vệ sinh trong trung tâm thương mại; theo biển chỉ dẫn tầng",
+                 "Palikuran sa mall; sundan ang karatula sa bawat palapag"),
         "restaurant": ("🍽️ {n} 的洗手間，只供顧客使用，先消費再向店員查詢",
                        "Toilet at the restaurant; for paying customers only",
-                       "ห้องน้ำในร้านอาหาร สำหรับลูกค้าเท่านั้น"),
+                       "ห้องน้ำในร้านอาหาร สำหรับลูกค้าเท่านั้น",
+                       "Toilet di restoran; khusus pelanggan yang membeli",
+                       "Nhà vệ sinh trong nhà hàng; chỉ dành cho khách mua hàng",
+                       "Palikuran sa restawran; para sa mga bumibili lamang"),
         "supermarket": ("🛒 {n} 的洗手間，入店向店員查詢位置",
                         "Toilet at the supermarket; ask staff",
-                        "ห้องน้ำในซูเปอร์มาร์เก็ต ถามพนักงานได้เลย"),
+                        "ห้องน้ำในซูเปอร์มาร์เก็ต ถามพนักงานได้เลย",
+                        "Toilet di supermarket; tanya petugas",
+                        "Nhà vệ sinh trong siêu thị; hỏi nhân viên",
+                        "Palikuran sa supermarket; magtanong sa staff"),
         "market": ("🧺 {n} 的公廁，在街市內留意 🚻 標誌",
                    "Public toilet in the market; follow signs",
-                   "ห้องน้ำสาธารณะในตลาด ตามป้ายหน้างาน"),
+                   "ห้องน้ำสาธารณะในตลาด ตามป้ายหน้างาน",
+                        "Toilet umum di pasar; ikuti tanda di lokasi",
+                        "Nhà vệ sinh công cộng trong chợ; theo biển chỉ dẫn",
+                        "Pampublikong palikuran sa palengke; sundan ang karatula"),
         "library": ("📚 {n} 內的洗手間", "Toilet inside the library",
-                    "ห้องน้ำในห้องสมุด"),
+                    "ห้องน้ำในห้องสมุด",
+                    "Toilet di perpustakaan",
+                    "Nhà vệ sinh trong thư viện",
+                    "Palikuran sa aklatan"),
         "park": ("🌳 {n} 的公廁，入公園留意 🚻 標誌",
                  "Public toilet in the park; follow signs",
-                 "ห้องน้ำสาธารณะในสวน ตามป้ายหน้างาน"),
+                 "ห้องน้ำสาธารณะในสวน ตามป้ายหน้างาน",
+                 "Toilet umum di taman; ikuti tanda di lokasi",
+                 "Nhà vệ sinh công cộng trong công viên; theo biển chỉ dẫn",
+                 "Pampublikong palikuran sa parke; sundan ang karatula"),
     }
     for key, hit in checks:
         if hit:
@@ -459,7 +530,10 @@ def toilet_desc(tags, venues, lat, lon, lang="zh"):
         return (label, primary, local,
                 desc3(f"🚻 {primary}，到場留意 🚻 標誌",
                       "Public toilet; look for toilet signs on site",
-                      "ห้องน้ำสาธารณะ มองหาป้ายห้องน้ำหน้างาน"),
+                      "ห้องน้ำสาธารณะ มองหาป้ายห้องน้ำหน้างาน",
+                      "Toilet umum; cari tanda toilet di lokasi",
+                      "Nhà vệ sinh công cộng; tìm biển chỉ dẫn tại chỗ",
+                      "Pampublikong palikuran; hanapin ang karatula sa lugar"),
                 purchase)
     op = tags.get("operator") or ""
     label = _VENUE_LABEL["public"][li]
@@ -467,7 +541,10 @@ def toilet_desc(tags, venues, lat, lon, lang="zh"):
     return (label, label, None,
             desc3(f"🚻 公廁{extra}，到場留意 🚻 標誌",
                   "Public toilet; look for toilet signs on site",
-                  "ห้องน้ำสาธารณะ มองหาป้ายห้องน้ำหน้างาน"),
+                  "ห้องน้ำสาธารณะ มองหาป้ายห้องน้ำหน้างาน",
+                  "Toilet umum; cari tanda toilet di lokasi",
+                  "Nhà vệ sinh công cộng; tìm biển chỉ dẫn tại chỗ",
+                  "Pampublikong palikuran; hanapin ang karatula sa lugar"),
             purchase)
 
 
@@ -498,6 +575,15 @@ def pick_name(tags, lang, fallback):
     if lang == "zh":
         return (tags.get("name:zh-Hant") or tags.get("name:zh") or local
                 or fallback), None
+    if lang in ("id", "vi", "fil"):
+        loc_tag = (tags.get("name:" + lang)
+                   or (tags.get("name:tl") if lang == "fil" else "")
+                   or "").strip()
+        if loc_tag:
+            return loc_tag, (local if local and local != loc_tag else None)
+        if local and _script_of(local) == "latin":
+            return local, None
+        return fallback, (local or None)
     if lang == "th":
         th = (tags.get("name:th") or "").strip()
         if th:
@@ -1054,22 +1140,22 @@ def vacancy_text(item, lang):
     if item.get("live") and item.get("vacancy") is not None:
         n = item["vacancy"]
         if n == 0:
-            return {"zh": "即時車位：已滿", "th": "ที่จอดว่างตอนนี้: เต็ม"}.get(lang, "Live: full")
-        return {"zh": f"剩餘車位：{n} 個", "th": f"ที่จอดว่างตอนนี้: {n} ช่อง"}.get(
+            return {"zh": "即時車位：已滿", "th": "ที่จอดว่างตอนนี้: เต็ม", "id": "Langsung: penuh", "vi": "Trực tiếp: đã đầy", "fil": "Live: puno na"}.get(lang, "Live: full")
+        return {"zh": f"剩餘車位：{n} 個", "th": f"ที่จอดว่างตอนนี้: {n} ช่อง", "id": f"Langsung: sisa {n} tempat", "vi": f"Trực tiếp: còn {n} chỗ", "fil": f"Live: {n} espasyo ang natitira"}.get(
             lang, f"Live: {n} spaces left")
     if st == "available_no_count":
         return {"zh": "即時資料：有空位（未提供數目）",
-                "th": "ข้อมูลเรียลไทม์: มีที่ว่าง (ไม่ระบุจำนวน)"}.get(
+                "th": "ข้อมูลเรียลไทม์: มีที่ว่าง (ไม่ระบุจำนวน)", "id": "Langsung: ada tempat (jumlah tidak disebutkan)", "vi": "Trực tiếp: còn chỗ (không nêu số lượng)", "fil": "Live: may espasyo (hindi nakasaad ang bilang)"}.get(
                     lang, "Live: spaces available (count not provided)")
     if st == "full":
-        return {"zh": "即時車位：已滿", "th": "ที่จอดว่างตอนนี้: เต็ม"}.get(lang, "Live: full")
+        return {"zh": "即時車位：已滿", "th": "ที่จอดว่างตอนนี้: เต็ม", "id": "Langsung: penuh", "vi": "Trực tiếp: đã đầy", "fil": "Live: puno na"}.get(lang, "Live: full")
     if st == "closed":
-        return {"zh": "停車場現已關閉", "th": "ลานจอดรถปิดอยู่"}.get(lang, "Car park closed")
+        return {"zh": "停車場現已關閉", "th": "ลานจอดรถปิดอยู่", "id": "Area parkir tutup", "vi": "Bãi đỗ xe đang đóng", "fil": "Sarado ang paradahan"}.get(lang, "Car park closed")
     if item.get("kind") in ("pharmacy", "clinic", "convenience", "toilet"):
         return ""
     if item.get("kind") == "charging":
-        return {"zh": "沒有即時充電狀態資料", "th": "ไม่มีข้อมูลสถานะการชาร์จแบบเรียลไทม์"}.get(lang, "No live charging status")
-    return {"zh": "沒有即時車位資料", "th": "ไม่มีข้อมูลที่จอดว่างแบบเรียลไทม์"}.get(lang, "No live vacancy data")
+        return {"zh": "沒有即時充電狀態資料", "th": "ไม่มีข้อมูลสถานะการชาร์จแบบเรียลไทม์", "id": "Tidak ada data status pengisian langsung", "vi": "Không có dữ liệu trạng thái sạc trực tiếp", "fil": "Walang live na status ng pag-charge"}.get(lang, "No live charging status")
+    return {"zh": "沒有即時車位資料", "th": "ไม่มีข้อมูลที่จอดว่างแบบเรียลไทม์", "id": "Tidak ada data ketersediaan parkir langsung", "vi": "Không có dữ liệu chỗ trống trực tiếp", "fil": "Walang live na datos ng bakanteng paradahan"}.get(lang, "No live vacancy data")
 
 
 def vacancy_age_note(item, lang):
@@ -1083,10 +1169,10 @@ def vacancy_age_note(item, lang):
         return ""
     age_min = (datetime.now(HKT) - ts).total_seconds() / 60
     if age_min <= 30:
-        return {"zh": f"（更新 {lu[11:16]}）", "th": f" (อัปเดต {lu[11:16]})"}.get(
+        return {"zh": f"（更新 {lu[11:16]}）", "th": f" (อัปเดต {lu[11:16]})", "id": f" (diperbarui {lu[11:16]})", "vi": f" (cập nhật {lu[11:16]})", "fil": f" (na-update {lu[11:16]})"}.get(
             lang, f"(updated {lu[11:16]})")
     return {"zh": f"（資料時間 {lu}，可能已有變動）",
-            "th": f" (ข้อมูล ณ {lu} อาจเปลี่ยนแปลงแล้ว)"}.get(
+            "th": f" (ข้อมูล ณ {lu} อาจเปลี่ยนแปลงแล้ว)", "id": f" (data per {lu}, mungkin sudah berubah)", "vi": f" (dữ liệu lúc {lu}, có thể đã thay đổi)", "fil": f" (datos noong {lu}, maaaring nagbago na)"}.get(
                 lang, f"(data as of {lu}, may have changed)")
 
 
@@ -1155,8 +1241,10 @@ ACCESSIBLE_VALUES = {"yes", "designated", "limited"}
 
 
 def is_accessible(tags):
-    """OSM wheelchair 標記：yes/designated/limited 視為有無障礙標記。"""
-    return str(tags.get("wheelchair") or "").strip().lower() in ACCESSIBLE_VALUES
+    """OSM wheelchair 標記：yes/designated/limited 視為有無障礙標記；
+    toilets:wheelchair 為東南亞常見替代標籤，一併認（雅加達稀疏補強）。"""
+    return any(str(tags.get(k) or "").strip().lower() in ACCESSIBLE_VALUES
+               for k in ("wheelchair", "toilets:wheelchair"))
 
 
 def toilet_cards(lat, lon, radius, lang, deadline, limit=10, accessible=False):
@@ -1170,10 +1258,11 @@ def toilet_cards(lat, lon, radius, lang, deadline, limit=10, accessible=False):
         vtype, vname, vlocal, desc, purchase = toilet_desc(
             t["tags"], venues, t["lat"], t["lon"], lang)
         own_primary, own_local = pick_name(
-            t["tags"], lang, {"zh": "公廁", "th": "ห้องน้ำสาธารณะ"}.get(lang, "Public toilet"))
+            t["tags"], lang, {"zh": "公廁", "th": "ห้องน้ำสาธารณะ", "id": "Toilet umum", "vi": "Nhà vệ sinh công cộng", "fil": "Pampublikong palikuran"}.get(lang, "Public toilet"))
         # 主名：廁所本身有英文/泰文名用它；否則用場所主名（英文類型名）
         name = own_primary if (t["tags"].get("name:en") or t["tags"].get("name:th")
-                               or lang == "zh" and t["tags"].get("name")) else vname
+                               or t["tags"].get("name:" + lang)
+                               or lang in ("zh", "id", "vi", "fil") and t["tags"].get("name")) else vname
         local_name = _join_local(own_local, vlocal)
         if local_name == name:
             local_name = None
@@ -1285,19 +1374,28 @@ def parking_cards(lat, lon, radius, lang, deadline, limit=10):
         note = None
         if not any(c.get("live") for c in cards):
             note = {"zh": "暫無即時車位，先顯示位置",
-                    "th": "ยังไม่มีข้อมูลที่ว่างเรียลไทม์ แสดงตำแหน่งก่อน"}.get(
+                    "th": "ยังไม่มีข้อมูลที่ว่างเรียลไทม์ แสดงตำแหน่งก่อน",
+                "id": "Belum ada data ketersediaan langsung; menampilkan lokasi",
+                "vi": "Chưa có dữ liệu chỗ trống trực tiếp; hiển thị vị trí",
+                "fil": "Wala pang live na bakante; ipinapakita ang mga lokasyon"}.get(
                         lang, "No live vacancy yet; showing locations")
         return cards[:limit], note
     if in_seoul(lat, lon) or in_us_west(lat, lon):
         cards = _osm_parking_cards(lat, lon, radius, lang, deadline, limit)
         note = {"zh": "暫無即時車位，先顯示位置",
-                "th": "ยังไม่มีข้อมูลที่ว่างเรียลไทม์ แสดงตำแหน่งก่อน"}.get(
+                "th": "ยังไม่มีข้อมูลที่ว่างเรียลไทม์ แสดงตำแหน่งก่อน",
+                "id": "Belum ada data ketersediaan langsung; menampilkan lokasi",
+                "vi": "Chưa có dữ liệu chỗ trống trực tiếp; hiển thị vị trí",
+                "fil": "Wala pang live na bakante; ipinapakita ang mga lokasyon"}.get(
                     lang, "No live vacancy yet; showing locations")
         return cards, note
-    if in_japan(lat, lon):
+    if in_japan(lat, lon) or in_sea_cities(lat, lon):
         cards = _osm_parking_cards(lat, lon, radius, lang, deadline, limit)
         note = {"zh": "暫無即時車位，先顯示位置",
-                "th": "ยังไม่มีข้อมูลที่ว่างเรียลไทม์ แสดงตำแหน่งก่อน"}.get(
+                "th": "ยังไม่มีข้อมูลที่ว่างเรียลไทม์ แสดงตำแหน่งก่อน",
+                "id": "Belum ada data ketersediaan langsung; menampilkan lokasi",
+                "vi": "Chưa có dữ liệu chỗ trống trực tiếp; hiển thị vị trí",
+                "fil": "Wala pang live na bakante; ipinapakita ang mga lokasyon"}.get(
                     lang, "No live vacancy yet; showing locations")
         return cards, note
     return _osm_parking_cards(lat, lon, radius, lang, deadline, limit), None
@@ -1311,21 +1409,21 @@ def _osm_parking_cards(lat, lon, radius, lang, deadline, limit=10):
         if t.get("amenity") == "parking" and t.get("parking") in STREET_PARKING:
             continue  # 路邊位歸「停車位」，不混進停車場
         name, local_name = pick_name(
-            t, lang, {"zh": "停車場", "th": "ลานจอดรถ"}.get(lang, "Car park"))
+            t, lang, {"zh": "停車場", "th": "ลานจอดรถ", "id": "Area parkir", "vi": "Bãi đỗ xe", "fil": "Lugar ng paradahan"}.get(lang, "Car park"))
         access = str(t.get("access") or "").lower()
         private = access in ("private", "permit", "customers")
         desc_bits = []
         if private:
-            desc_bits.append({"zh": "私人/只限指定人士", "th": "ส่วนตัว/เฉพาะผู้มีสิทธิ์"}.get(
+            desc_bits.append({"zh": "私人/只限指定人士", "th": "ส่วนตัว/เฉพาะผู้มีสิทธิ์", "id": "Pribadi / terbatas", "vi": "Riêng tư / hạn chế", "fil": "Pribado / limitado"}.get(
                 lang, "Private / restricted"))
         if t.get("capacity"):
             desc_bits.append({"zh": f"約 {t['capacity']} 個車位",
-                              "th": f"ประมาณ {t['capacity']} ช่อง"}.get(
+                              "th": f"ประมาณ {t['capacity']} ช่อง", "id": f"~{t['capacity']} tempat", "vi": f"~{t['capacity']} chỗ", "fil": f"~{t['capacity']} espasyo"}.get(
                                   lang, f"~{t['capacity']} spaces"))
         if t.get("fee") == "yes":
-            desc_bits.append({"zh": "收費", "th": "มีค่าจอด"}.get(lang, "Paid"))
+            desc_bits.append({"zh": "收費", "th": "มีค่าจอด", "id": "Berbayar", "vi": "Có thu phí", "fil": "May bayad"}.get(lang, "Paid"))
         elif t.get("fee") == "no":
-            desc_bits.append({"zh": "不收費", "th": "จอดฟรี"}.get(lang, "No fee"))
+            desc_bits.append({"zh": "不收費", "th": "จอดฟรี", "id": "Gratis parkir", "vi": "Đỗ xe miễn phí", "fil": "Walang bayad sa paradahan"}.get(lang, "No fee"))
         cards.append(_card({
             "id": f"osm:{p['osm_id']}", "kind": "parking", "name": name,
             "local_name": local_name,
@@ -1353,19 +1451,22 @@ def parking_space_cards(lat, lon, radius, lang, deadline, limit=10):
         t = p["tags"]
         ref = t.get("ref") or ""
         fallback = {"zh": f"路邊泊車位 {ref}".strip(),
-                    "th": f"ช่องจอดรถริมถนน {ref}".strip()}.get(
+                    "th": f"ช่องจอดรถริมถนน {ref}".strip(),
+                    "id": f"Tempat parkir tepi jalan {ref}".strip(),
+                    "vi": f"Chỗ đỗ xe ven đường {ref}".strip(),
+                    "fil": f"Espasyo sa gilid ng kalsada {ref}".strip()}.get(
                         lang, f"On-street space {ref}".strip())
         name, local_name = pick_name(t, lang, fallback)
         bits = []
         if ref:
-            bits.append({"zh": f"編號 {ref}", "th": f"หมายเลข {ref}"}.get(lang, f"No. {ref}"))
+            bits.append({"zh": f"編號 {ref}", "th": f"หมายเลข {ref}", "id": f"No. {ref}", "vi": f"Số {ref}", "fil": f"Blg. {ref}"}.get(lang, f"No. {ref}"))
         if t.get("fee") == "yes":
-            bits.append({"zh": "收費", "th": "มีค่าจอด"}.get(lang, "Paid"))
+            bits.append({"zh": "收費", "th": "มีค่าจอด", "id": "Berbayar", "vi": "Có thu phí", "fil": "May bayad"}.get(lang, "Paid"))
         elif t.get("fee") == "no":
-            bits.append({"zh": "不收費", "th": "จอดฟรี"}.get(lang, "No fee"))
+            bits.append({"zh": "不收費", "th": "จอดฟรี", "id": "Gratis parkir", "vi": "Đỗ xe miễn phí", "fil": "Walang bayad sa paradahan"}.get(lang, "No fee"))
         if t.get("capacity"):
             bits.append({"zh": f"約 {t['capacity']} 個車位",
-                         "th": f"ประมาณ {t['capacity']} ช่อง"}.get(
+                         "th": f"ประมาณ {t['capacity']} ช่อง", "id": f"~{t['capacity']} tempat", "vi": f"~{t['capacity']} chỗ", "fil": f"~{t['capacity']} espasyo"}.get(
                              lang, f"~{t['capacity']} spaces"))
         op = t.get("operator") or ""
         if op and _script_of(op) == "latin":
@@ -1375,15 +1476,18 @@ def parking_space_cards(lat, lon, radius, lang, deadline, limit=10):
         fee_c = t.get("fee:conditional") or ""
         if fee_c.startswith("yes"):
             hrs = fee_c.split("@", 1)[-1].strip()
-            bits.append({"zh": "收費時段 " + hrs, "th": "ช่วงเก็บค่าจอด " + hrs}.get(
+            bits.append({"zh": "收費時段 " + hrs, "th": "ช่วงเก็บค่าจอด " + hrs, "id": "Jam berbayar " + hrs, "vi": "Giờ thu phí " + hrs, "fil": "Oras na may bayad " + hrs}.get(
                 lang, "Paid hours " + hrs))
         maxstay = t.get("maxstay") or (t.get("maxstay:conditional") or "").split("@")[0].strip()
         if maxstay:
-            bits.append({"zh": f"停泊時限 {maxstay}", "th": f"จอดได้ไม่เกิน {maxstay}"}.get(
+            bits.append({"zh": f"停泊時限 {maxstay}", "th": f"จอดได้ไม่เกิน {maxstay}", "id": f"Maks. parkir {maxstay}", "vi": f"Đỗ tối đa {maxstay}", "fil": f"Pinakamahabang paradahan {maxstay}"}.get(
                 lang, f"Max stay {maxstay}"))
         if not bits:
             bits.append({"zh": "編號資料未齊全，按導航查看位置",
-                         "th": "ไม่มีหมายเลขช่องในข้อมูลแผนที่ ใช้ปุ่มนำทางดูตำแหน่ง"}.get(
+                         "th": "ไม่มีหมายเลขช่องในข้อมูลแผนที่ ใช้ปุ่มนำทางดูตำแหน่ง",
+                         "id": "Nomor tempat tidak ada di data peta; gunakan petunjuk arah",
+                         "vi": "Số chỗ không có trong dữ liệu bản đồ; dùng chỉ đường",
+                         "fil": "Wala ang numero ng espasyo sa datos ng mapa; gamitin ang direksyon"}.get(
                              lang, "Space number not in map data; use directions"))
         cards.append(_card({
             "id": f"osm:{p['osm_id']}", "kind": "parking_space", "name": name,
@@ -1403,13 +1507,15 @@ def convenience_cards(lat, lon, radius, lang, deadline, limit=10):
     cards = []
     for p in pts:
         t = p["tags"]
-        fallback = {"zh": "便利店", "th": "ร้านสะดวกซื้อ"}.get(lang, "Convenience store")
+        fallback = {"zh": "便利店", "th": "ร้านสะดวกซื้อ", "id": "Minimarket", "vi": "Cửa hàng tiện lợi", "fil": "Convenience store"}.get(lang, "Convenience store")
         # 品牌優先英文/泰文；branch 多為當地名，英文模式放次要小字
         brand_tags = dict(t)
         if lang == "en" and t.get("brand:en"):
             brand_tags["name:en"] = t["brand:en"]
         if lang == "th" and t.get("brand:th"):
             brand_tags["name:th"] = t["brand:th"]
+        if lang in ("id", "vi", "fil") and t.get("brand:" + lang):
+            brand_tags["name:" + lang] = t["brand:" + lang]
         name, local_name = pick_name(brand_tags, lang, fallback)
         branch = (t.get("branch") or "").strip()
         if branch:
@@ -1429,6 +1535,10 @@ def convenience_cards(lat, lon, radius, lang, deadline, limit=10):
             desc = addr if addr and _script_of(addr) == "thai" else "ใช้ปุ่มนำทางดูตำแหน่งสาขา"
             if addr and _script_of(addr) != "thai":
                 local_name = _join_local(local_name, addr)
+        elif lang in ("id", "vi", "fil"):
+            desc = addr or {"id": "Nama cabang tidak ada di data peta; gunakan petunjuk arah",
+                            "vi": "Tên chi nhánh không có trong dữ liệu bản đồ; dùng chỉ đường",
+                            "fil": "Wala ang pangalan ng sangay sa datos ng mapa; gamitin ang direksyon"}[lang]
         else:
             desc = addr_en or (addr if addr and _script_of(addr) == "latin"
                                and t.get("addr:street")
@@ -1436,7 +1546,7 @@ def convenience_cards(lat, lon, radius, lang, deadline, limit=10):
             if addr and _script_of(addr) != "latin":
                 local_name = _join_local(local_name, addr)
         if t.get("opening_hours"):
-            desc += {"zh": "・營業時間 ", "th": "・เวลาเปิด "}.get(
+            desc += {"zh": "・營業時間 ", "th": "・เวลาเปิด ", "id": "・Jam buka ", "vi": "・Giờ mở cửa ", "fil": "・Oras ng bukas "}.get(
                 lang, "・Hours ") + t["opening_hours"]
         if local_name == name:
             local_name = None
@@ -1454,9 +1564,11 @@ def convenience_cards(lat, lon, radius, lang, deadline, limit=10):
 
 
 def osm_extra(lat, lon, radius, deadline, kind):
+    # healthcare=* 為東南亞常見替代標籤（雅加達/河內稀疏補強），結果以 osm_id 去重
     sels = {"charging": ['nwr["amenity"="charging_station"]'],
-            "pharmacy": ['nwr["amenity"="pharmacy"]'],
-            "clinic": ['nwr["amenity"~"^(clinic|doctors)$"]']}[kind]
+            "pharmacy": ['nwr["amenity"="pharmacy"]', 'nwr["healthcare"="pharmacy"]'],
+            "clinic": ['nwr["amenity"~"^(clinic|doctors)$"]',
+                       'nwr["healthcare"~"^(clinic|doctor|centre)$"]']}[kind]
     els = overpass(_q(sels, lat, lon, radius), deadline)
     return _elements_to_points(els)
 
@@ -1464,13 +1576,17 @@ def osm_extra(lat, lon, radius, deadline, kind):
 def extra_cards(lat, lon, radius, lang, deadline, kind, limit=10):
     """急找區：充電站/藥局/診所。品牌/功率/營業時間 OSM 有才標，沒有不編；
     充電站無即時狀態老實標（vacancy_text）。"""
-    fallback = {"charging": {"zh": "充電站", "th": "สถานีชาร์จรถยนต์ไฟฟ้า"},
-                "pharmacy": {"zh": "藥局", "th": "ร้านขายยา"},
-                "clinic": {"zh": "診所", "th": "คลินิก"}}[kind].get(
+    fallback = {"charging": {"zh": "充電站", "th": "สถานีชาร์จรถยนต์ไฟฟ้า", "id": "Stasiun pengisian EV", "vi": "Trạm sạc xe điện", "fil": "Istasyon ng pag-charge ng EV"},
+                "pharmacy": {"zh": "藥局", "th": "ร้านขายยา", "id": "Apotek", "vi": "Nhà thuốc", "fil": "Botika"},
+                "clinic": {"zh": "診所", "th": "คลินิก", "id": "Klinik", "vi": "Phòng khám", "fil": "Klinika"}}[kind].get(
                     lang, {"charging": "EV charging station", "pharmacy": "Pharmacy",
                            "clinic": "Clinic"}[kind])
     cards = []
+    _seen = set()
     for p in osm_extra(lat, lon, radius, deadline, kind):
+        if p["osm_id"] in _seen:
+            continue
+        _seen.add(p["osm_id"])
         t = p["tags"]
         name, local_name = pick_name(t, lang, fallback)
         bits = []
@@ -1485,11 +1601,11 @@ def extra_cards(lat, lon, radius, lang, deadline, kind, limit=10):
                         if k.startswith("socket:") and k.endswith(":output") and v]
                 power = " / ".join(sorted(set(outs)))
             if power:
-                bits.append({"zh": f"功率 {power}", "th": f"กำลังไฟ {power}"}.get(
+                bits.append({"zh": f"功率 {power}", "th": f"กำลังไฟ {power}", "id": f"Daya {power}", "vi": f"Công suất {power}", "fil": f"Lakas {power}"}.get(
                     lang, f"Power {power}"))
             cap = (t.get("capacity") or "").strip()
             if cap:
-                bits.append({"zh": f"{cap} 個充電位", "th": f"{cap} ช่องชาร์จ"}.get(
+                bits.append({"zh": f"{cap} 個充電位", "th": f"{cap} ช่องชาร์จ", "id": f"{cap} tempat pengisian", "vi": f"{cap} chỗ sạc", "fil": f"{cap} puwesto ng pag-charge"}.get(
                     lang, f"{cap} charging bays"))
             sockets = sorted({k.split(":")[1] for k in t
                               if k.startswith("socket:") and len(k.split(":")) == 2
@@ -1497,7 +1613,7 @@ def extra_cards(lat, lon, radius, lang, deadline, kind, limit=10):
             if sockets:
                 bits.append(", ".join(sockets))
         if t.get("opening_hours"):
-            bits.append({"zh": "營業時間 ", "th": "เวลาเปิด "}.get(
+            bits.append({"zh": "營業時間 ", "th": "เวลาเปิด ", "id": "Jam buka ", "vi": "Giờ mở cửa ", "fil": "Oras ng bukas "}.get(
                 lang, "Hours ") + t["opening_hours"])
         addr = (t.get("addr:full") or "").strip() or " ".join(
             x for x in (t.get("addr:street"), t.get("addr:housenumber")) if x)
@@ -1555,7 +1671,7 @@ def toilet_parking_cards(lat, lon, radius, lang, deadline, limit=8, accessible=F
     candidates = []
     for p in park_pts:
         _pn, _pl = pick_name(p["tags"], lang,
-                             {"zh": "泊車位", "th": "ที่จอดรถ"}.get(lang, "Parking"))
+                             {"zh": "泊車位", "th": "ที่จอดรถ", "id": "Parkir", "vi": "Chỗ đỗ xe", "fil": "Paradahan"}.get(lang, "Parking"))
         candidates.append({"name": _pn, "local_name": _pl,
                            "lat": p["lat"], "lon": p["lon"], "live": False,
                            "vacancy": None, "vacancy_status": "no_data",
@@ -1639,16 +1755,45 @@ def nearby(lat, lon, kind, lang="zh", radius=1200, accessible=False):
     except UpstreamDown:
         results = []
         note = {"zh": "地圖資料暫時無法載入，請稍後再試",
-                "th": "โหลดข้อมูลแผนที่ไม่ได้ชั่วคราว โปรดลองใหม่"}.get(
+                "th": "โหลดข้อมูลแผนที่ไม่ได้ชั่วคราว โปรดลองใหม่",
+                "id": "Data peta sementara tidak tersedia; coba lagi nanti",
+                "vi": "Dữ liệu bản đồ tạm thời không tải được; thử lại sau",
+                "fil": "Pansamantalang hindi available ang datos ng mapa; subukan ulit mamaya"}.get(
                     lang, "Map data temporarily unavailable; please try again shortly")
+    # 稀疏補強（雅加達泊車位/馬尼拉充電等）：結果太少時擴大到 3 公里再查一次，
+    # 合併去重、依距離排序；只擴泊車位與急找區，不動核心配對半徑。
+    if kind in ("parking_space", "charging", "pharmacy", "clinic") and len(results) < 3 and radius < 3000:
+        try:
+            if kind == "parking_space":
+                wider = parking_space_cards(lat, lon, 3000, lang, deadline)
+            else:
+                wider = extra_cards(lat, lon, 3000, lang, deadline, kind)
+            seen = {r["id"] for r in results}
+            results = sorted(results + [r for r in wider if r["id"] not in seen],
+                             key=lambda x: x["distance_m"])[:10]
+            if results and not note:
+                note = {"zh": "附近結果較少，已擴大搜尋範圍",
+                        "th": "ผลลัพธ์ใกล้ ๆ มีน้อย ขยายพื้นที่ค้นหาแล้ว",
+                        "id": "Hasil di dekat sini sedikit; area pencarian diperluas",
+                        "vi": "Kết quả gần đây ít; đã mở rộng phạm vi tìm kiếm",
+                        "fil": "Kaunti ang resulta malapit; pinalawak ang sakop ng paghahanap"}.get(
+                            lang, "Few results nearby; search area widened")
+        except UpstreamDown:
+            pass
     if not results and not note:
         if accessible and kind in ("toilet", "toilet_parking"):
             note = {"zh": "找不到有無障礙標記的，不代表現場沒有，關掉篩選可看全部",
-                    "th": "ไม่พบห้องน้ำที่มีเครื่องหมายสำหรับผู้ใช้รถเข็น ไม่ได้แปลว่าหน้างานไม่มี ปิดตัวกรองเพื่อดูทั้งหมด"}.get(
+                    "th": "ไม่พบห้องน้ำที่มีเครื่องหมายสำหรับผู้ใช้รถเข็น ไม่ได้แปลว่าหน้างานไม่มี ปิดตัวกรองเพื่อดูทั้งหมด",
+                    "id": "Tidak ditemukan toilet bertanda aksesibel; bukan berarti di lokasi tidak ada — matikan filter untuk melihat semua",
+                    "vi": "Không tìm thấy nhà vệ sinh có dấu tiếp cận; không có nghĩa là tại chỗ không có — tắt bộ lọc để xem tất cả",
+                    "fil": "Walang nakitang palikurang may markang accessible; hindi ibig sabihin na wala sa lugar — patayin ang filter para makita lahat"}.get(
                         lang, "No toilets marked accessible found; that does not mean there are none on site — turn the filter off to see all")
         else:
             note = {"zh": "附近找不到，換個位置再試",
-                    "th": "ไม่พบใกล้ ๆ ลองเปลี่ยนตำแหน่งดู"}.get(
+                    "th": "ไม่พบใกล้ ๆ ลองเปลี่ยนตำแหน่งดู",
+                    "id": "Tidak ditemukan di dekat sini; coba titik lain",
+                    "vi": "Không tìm thấy gần đây; thử vị trí khác",
+                    "fil": "Walang nakita malapit; subukan ang ibang lugar"}.get(
                         lang, "Nothing found nearby; try another spot")
     return {"kind": kind, "lang": lang, "lat": lat, "lon": lon, "accessible": bool(accessible),
             "in_hong_kong": in_hong_kong(lat, lon),
@@ -1661,7 +1806,9 @@ def nearby(lat, lon, kind, lang="zh", radius=1200, accessible=False):
 # ---------------- 回報 / email 名單（本地佇列，之後接修正與寄信流程）----------------
 EMAIL_QUEUE = os.environ.get("EMAIL_QUEUE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "emails.jsonl"))
 SRC_QUEUE = os.environ.get("SRC_QUEUE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "src.jsonl"))
-SRC_WHITELIST = frozenset({"data", "hk", "mo", "moru", "fb", "sg", "jp", "la", "london", "seoul", "bangkok"})
+SRC_WHITELIST = frozenset({"data", "hk", "mo", "moru", "fb", "sg", "jp", "la", "london", "seoul", "bangkok",
+                           "share", "tw", "line", "ig", "yt", "threads", "x", "qr", "klegal", "nowater",
+                           "jakarta", "hcmc", "hanoi", "manila", "id", "vn", "ph"})
 _queue_lock = threading.Lock()
 
 
@@ -1683,6 +1830,30 @@ def clean_src(value):
 def record_src(path, src):
     if src:
         append_queue(SRC_QUEUE, {"type": "src", "src": src, "path": path})
+
+
+SHARE_JS = """
+async function sharePage(btn){
+  const u=new URL(location.href);u.searchParams.set('src','share');
+  const data={title:document.title,url:u.toString()};
+  try{if(navigator.share){await navigator.share(data);return;}}catch(e){if(e&&e.name==='AbortError')return;}
+  try{await navigator.clipboard.writeText(u.toString());btn.textContent=btn.dataset.copied||'Link copied';}
+  catch(e){prompt('Copy this link:',u.toString());}
+}
+"""
+
+
+def share_button(lang):
+    label = {"zh": "📤 分享給朋友", "th": "📤 แชร์ให้เพื่อน", "id": "📤 Bagikan ke teman", "vi": "📤 Chia sẻ cho bạn bè", "fil": "📤 Ibahagi sa kaibigan"}.get(lang, "📤 Share with a friend")
+    copied = {"zh": "✅ 連結已複製", "th": "✅ คัดลอกลิงก์แล้ว", "id": "✅ Tautan disalin", "vi": "✅ Đã sao chép liên kết", "fil": "✅ Nakopya ang link"}.get(lang, "✅ Link copied")
+    return (f'<button type="button" data-copied="{copied}" onclick="sharePage(this)" '
+            f'style="width:100%;margin:10px 0;padding:14px;font-size:17px;font-weight:700;'
+            f'border:2px solid #0f766e;border-radius:16px;background:#fff;color:#0f766e;cursor:pointer">{label}</button>')
+
+
+def twpark_link(lang):
+    label = {"zh": "🇹🇼 台灣版（twpark）", "th": "🇹🇼 เวอร์ชันไต้หวัน", "id": "🇹🇼 Versi Taiwan", "vi": "🇹🇼 Phiên bản Đài Loan", "fil": "🇹🇼 Bersyon ng Taiwan"}.get(lang, "🇹🇼 Taiwan version")
+    return f'<a href="https://twpark.amrie.tw/?src=global">{label}</a>'
 
 
 def valid_email(s):
@@ -1710,7 +1881,16 @@ DEFAULT_LANG = {
     "/singapore": "en", "/los-angeles": "en", "/london": "en",
     "/seattle": "en", "/portland": "en", "/san-francisco": "en",
     "/san-diego": "en", "/las-vegas": "en",
+    "/jakarta": "id", "/ho-chi-minh-city": "vi", "/hanoi": "vi",
+    "/manila": "fil",
 }
+# 每城市當地語言（預設）＋中文英文切換即可，不做全語言（Ken哥 2027-01-01）
+CITY_LOCAL_LANG = {"/bangkok": "th", "/jakarta": "id",
+                   "/ho-chi-minh-city": "vi", "/hanoi": "vi", "/manila": "fil"}
+LOCAL_LANG_NAME = {"th": "ไทย", "id": "Bahasa Indonesia",
+                   "vi": "Tiếng Việt", "fil": "Filipino"}
+HTML_LANG = {"zh": "zh-Hant", "th": "th", "id": "id", "vi": "vi", "fil": "fil"}
+OG_LOCALE = {"zh": "zh_HK", "th": "th_TH", "id": "id_ID", "vi": "vi_VN", "fil": "fil_PH"}
 
 
 def default_lang(path):
@@ -1742,7 +1922,7 @@ def seo_head(path, lang, title, description, keywords=None):
     esc = lambda s: html.escape(s, quote=True)  # noqa: E731
     ld = {"@context": "https://schema.org", "@type": "WebPage",
           "name": title, "description": description, "url": url,
-          "inLanguage": {"zh": "zh-Hant", "th": "th"}.get(lang, "en"),
+          "inLanguage": HTML_LANG.get(lang, "en"),
           "isPartOf": {"@type": "WebSite", "name": "Park & Pee Global",
                        "url": SITE_URL + "/"}}
     return f"""<title>{esc(title)}</title>
@@ -1751,14 +1931,14 @@ def seo_head(path, lang, title, description, keywords=None):
 <meta name="robots" content="index,follow">
 <link rel="canonical" href="{esc(url)}">
 <link rel="alternate" hreflang="zh-Hant" href="{esc(_page_url(path, 'zh'))}">
-<link rel="alternate" hreflang="en" href="{esc(_page_url(path, 'en'))}">{f'<link rel="alternate" hreflang="th" href="{esc(_page_url(path, "th"))}">' if path == "/bangkok" else ""}
+<link rel="alternate" hreflang="en" href="{esc(_page_url(path, 'en'))}">{f'<link rel="alternate" hreflang="{CITY_LOCAL_LANG[path]}" href="{esc(_page_url(path, CITY_LOCAL_LANG[path]))}">' if path in CITY_LOCAL_LANG else ""}
 <link rel="alternate" hreflang="x-default" href="{esc(_page_url(path, default_lang(path)))}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Park &amp; Pee Global">
 <meta property="og:title" content="{esc(title)}">
 <meta property="og:description" content="{esc(description)}">
 <meta property="og:url" content="{esc(url)}">
-<meta property="og:locale" content="{dict(zh='zh_HK', th='th_TH').get(lang, 'en_US')}">
+<meta property="og:locale" content="{OG_LOCALE.get(lang, 'en_US')}">
 <meta property="og:locale:alternate" content="{'en_US' if zh else 'zh_HK'}">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="{esc(title)}">
@@ -1780,6 +1960,8 @@ SITEMAP_PAGES = [("/", "1.0", "daily"), ("/hong-kong", "0.9", "daily"),
                  ("/seattle", "0.8", "daily"), ("/portland", "0.8", "daily"),
                  ("/san-francisco", "0.9", "daily"), ("/san-diego", "0.8", "daily"),
                  ("/las-vegas", "0.8", "daily"),
+                 ("/jakarta", "0.9", "daily"), ("/ho-chi-minh-city", "0.9", "daily"),
+                 ("/hanoi", "0.9", "daily"), ("/manila", "0.9", "daily"),
                  ("/advertise", "0.3", "monthly")]
 
 
@@ -1788,16 +1970,17 @@ def render_sitemap():
     pages = SITEMAP_PAGES + [(district_path(slug), "0.8", "weekly")
                              for slug in PUBLISHED_DISTRICTS]
     for path, prio, freq in pages:
-        for lang in (("zh", "en", "th") if path == "/bangkok" else ("zh", "en")):
+        _langs = ("zh", "en", CITY_LOCAL_LANG[path]) if path in CITY_LOCAL_LANG else ("zh", "en")
+        for lang in _langs:
             rows.append(
                 f"<url><loc>{html.escape(_page_url(path, lang))}</loc>"
                 f'<xhtml:link rel="alternate" hreflang="zh-Hant" '
                 f'href="{html.escape(_page_url(path, "zh"))}"/>'
                 f'<xhtml:link rel="alternate" hreflang="en" '
                 f'href="{html.escape(_page_url(path, "en"))}"/>'
-                + (f'<xhtml:link rel="alternate" hreflang="th" '
-                   f'href="{html.escape(_page_url(path, "th"))}"/>'
-                   if path == "/bangkok" else "")
+                + (f'<xhtml:link rel="alternate" hreflang="{CITY_LOCAL_LANG[path]}" '
+                   f'href="{html.escape(_page_url(path, CITY_LOCAL_LANG[path]))}"/>'
+                   if path in CITY_LOCAL_LANG else "")
                 + f'<xhtml:link rel="alternate" hreflang="x-default" '
                 f'href="{html.escape(_page_url(path, default_lang(path)))}"/>'
                 f"<changefreq>{freq}</changefreq><priority>{prio}</priority></url>")
@@ -1808,11 +1991,12 @@ def render_sitemap():
 
 
 def lang_toggle(path, lang):
-    """EN 為主入口選項、繁體中文並列；曼谷頁加泰文。"""
+    """當地語言（城市頁）＋EN＋繁體中文並列，不做全語言。"""
     cur = ' aria-current="true" style="font-weight:800;text-decoration:underline"'
     parts = []
-    if path == "/bangkok":
-        parts.append(f'<a href="{_rel_url(path, "th")}"{cur if lang == "th" else ""}>ไทย</a>')
+    if path in CITY_LOCAL_LANG:
+        _ll = CITY_LOCAL_LANG[path]
+        parts.append(f'<a href="{_rel_url(path, _ll)}"{cur if lang == _ll else ""}>{LOCAL_LANG_NAME[_ll]}</a>')
     parts.append(f'<a href="{_rel_url(path, "en")}"{cur if lang == "en" else ""}>EN</a>')
     parts.append(f'<a href="{_rel_url(path, "zh")}"{cur if lang == "zh" else ""}>繁體中文</a>')
     return '<nav class="lang">' + " · ".join(parts) + "</nav>"
@@ -1822,14 +2006,17 @@ def render_home(lang="en"):
     zh = lang == "zh"
     buttons = "".join(
         f'<button class="kind{" active" if k == "toilet_parking" else ""}" data-kind="{k}">'
-        f'<span class="ico">{KIND_LABEL[k][0]}</span>{KIND_LABEL[k][{"zh":1,"en":2,"th":3}.get(lang,2)]}</button>'
+        f'<span class="ico">{KIND_LABEL[k][0]}</span>{KIND_LABEL[k][KIND_LANG_INDEX.get(lang,2)]}</button>'
         for k in KINDS)
     urgent_buttons = "".join(
         f'<button class="kind urgent" data-kind="{k}">'
-        f'<span class="ico">{KIND_LABEL[k][0]}</span>{KIND_LABEL[k][{"zh":1,"en":2,"th":3}.get(lang,2)]}</button>'
+        f'<span class="ico">{KIND_LABEL[k][0]}</span>{KIND_LABEL[k][KIND_LANG_INDEX.get(lang,2)]}</button>'
         for k in EXTRA_KINDS)
     urgent_h = {"zh": "急著找：充電站・藥局・診所",
-                "th": "ต้องการด่วน: ชาร์จรถ・ร้านขายยา・คลินิก"}.get(
+                "th": "ต้องการด่วน: ชาร์จรถ・ร้านขายยา・คลินิก",
+                "id": "Butuh sekarang: pengisian EV・apotek・klinik",
+                "vi": "Cần ngay: trạm sạc xe điện・nhà thuốc・phòng khám",
+                "fil": "Kailangan ngayon: EV charging・botika・klinika"}.get(
                     lang, "Need it now: EV charging · Pharmacy · Clinic")
     t = {
         "title": "好泊車的洗手間" if zh else "Park & Pee",
@@ -1870,6 +2057,10 @@ def render_home(lang="en"):
         "sf_page": "🇺🇸 舊金山" if zh else "🇺🇸 San Francisco",
         "sd_page": "🇺🇸 聖地牙哥" if zh else "🇺🇸 San Diego",
         "lv_page": "🇺🇸 拉斯維加斯" if zh else "🇺🇸 Las Vegas",
+        "jakarta_page": "🇮🇩 雅加達" if zh else "🇮🇩 Jakarta",
+        "hcmc_page": "🇻🇳 胡志明市" if zh else "🇻🇳 Ho Chi Minh City",
+        "hanoi_page": "🇻🇳 河內" if zh else "🇻🇳 Hanoi",
+        "manila_page": "🇵🇭 馬尼拉" if zh else "🇵🇭 Manila",
         "cities_h": "即時車位城市與新城市" if zh else "Live-vacancy cities & new cities",
     }
     if lang == "th":
@@ -1888,6 +2079,48 @@ def render_home(lang="en"):
             "advertise": "โฆษณา / ร่วมมือ", "bangkok_page": "🇹🇭 กรุงเทพฯ",
             "cities_h": "เมืองที่มีข้อมูลที่จอดว่างและเมืองใหม่",
         })
+    if lang in ("id", "vi", "fil"):
+        t.update({
+            "id": {"title": "Toilet dengan parkir", "sub": "Alat PitStop by AMRIE · Cari toilet dan parkir di dekat Anda · Jakarta",
+                   "locate": "📍 Gunakan lokasi saya", "locating": "Mencari lokasi…", "searching": "Mencari…",
+                   "geo_fail": "Lokasi tidak dapat diperoleh; izinkan akses lokasi",
+                   "report": "Laporkan kesalahan", "reported": "Laporan diterima, terima kasih",
+                   "purchase": "Harus membeli", "away": "m",
+                   "accessible": "♿ Toilet aksesibel", "accessible_badge": "♿ Aksesibel",
+                   "parking_near": "Parkir terdekat", "from_toilet": "dari toilet",
+                   "no_parking": "Tidak ada parkir dalam 600 m", "nav": "Petunjuk arah",
+                   "email_title": "Beri tahu saya saat kota baru dibuka", "email_ph": "Email Anda",
+                   "email_btn": "Beri tahu saya", "email_ok": "Siap — kami akan email saat dibuka",
+                   "email_bad": "Format email sepertinya salah; periksa lagi",
+                   "advertise": "Iklan / Kemitraan", "jakarta_page": "🇮🇩 Jakarta",
+                   "cities_h": "Kota dengan data langsung & kota baru"},
+            "vi": {"title": "Nhà vệ sinh có bãi đỗ xe", "sub": "Công cụ của PitStop by AMRIE · Tìm nhà vệ sinh và bãi đỗ xe gần bạn · TP. Hồ Chí Minh · Hà Nội",
+                   "locate": "📍 Dùng vị trí của tôi", "locating": "Đang định vị…", "searching": "Đang tìm…",
+                   "geo_fail": "Không lấy được vị trí; hãy cho phép truy cập vị trí",
+                   "report": "Báo lỗi", "reported": "Đã nhận báo cáo, cảm ơn bạn",
+                   "purchase": "Cần mua hàng", "away": "m",
+                   "accessible": "♿ Nhà vệ sinh tiếp cận", "accessible_badge": "♿ Tiếp cận",
+                   "parking_near": "Bãi đỗ xe gần nhất", "from_toilet": "từ nhà vệ sinh",
+                   "no_parking": "Không có bãi đỗ xe trong 600 m", "nav": "Chỉ đường",
+                   "email_title": "Thông báo khi có thành phố mới", "email_ph": "Email của bạn",
+                   "email_btn": "Thông báo cho tôi", "email_ok": "Xong — chúng tôi sẽ gửi email khi mở",
+                   "email_bad": "Email có vẻ chưa đúng; kiểm tra lại",
+                   "advertise": "Quảng cáo / Hợp tác", "hcmc_page": "🇻🇳 TP. Hồ Chí Minh", "hanoi_page": "🇻🇳 Hà Nội",
+                   "cities_h": "Thành phố có dữ liệu trực tiếp & thành phố mới"},
+            "fil": {"title": "Palikuran na may paradahan", "sub": "Tool ng PitStop by AMRIE · Hanapin ang palikuran at paradahan malapit sa iyo · Maynila",
+                    "locate": "📍 Gamitin ang lokasyon ko", "locating": "Hinahanap ang lokasyon…", "searching": "Naghahanap…",
+                    "geo_fail": "Hindi makuha ang lokasyon; payagan ang access sa lokasyon",
+                    "report": "Iulat ang mali", "reported": "Natanggap ang ulat, salamat",
+                    "purchase": "Kailangang bumili", "away": "m ang layo",
+                    "accessible": "♿ Accessible na palikuran", "accessible_badge": "♿ Accessible",
+                    "parking_near": "Pinakamalapit na paradahan", "from_toilet": "mula sa palikuran",
+                    "no_parking": "Walang paradahan sa loob ng 600 m", "nav": "Direksyon",
+                    "email_title": "Sabihan ako pag may bagong lungsod", "email_ph": "Email mo",
+                    "email_btn": "Sabihan ako", "email_ok": "Ayos — mag-eemail kami pag bukas na",
+                    "email_bad": "Mukhang mali ang email; pakisuri",
+                    "advertise": "Advertise / Partner", "manila_page": "🇵🇭 Maynila",
+                    "cities_h": "Mga lungsod na may live na datos at mga bagong lungsod"},
+        }[lang])
     seo_title = ("香港好泊車的洗手間・澳門好泊車的洗手間｜停車場剩餘車位 Park & Pee"
                  if zh else
                  "Find Toilet with Parking in Hong Kong & Macau | Live Parking Vacancy")
@@ -1947,7 +2180,12 @@ Directions and go.</li></ol>
 <a href="/london?lang=en" style="color:#0f766e;font-weight:700">🇬🇧 London</a> ·
 <a href="/seoul?lang=en" style="color:#0f766e;font-weight:700">🇰🇷 Seoul</a> ·
 <a href="/bangkok?lang=en" style="color:#0f766e;font-weight:700">🇹🇭 Bangkok</a>
-— toilets paired with parking; live vacancy being connected.</p>
+— toilets paired with parking; live vacancy being connected.<br>
+<a href="/jakarta?lang=en" style="color:#0f766e;font-weight:700">🇮🇩 Jakarta</a> ·
+<a href="/ho-chi-minh-city?lang=en" style="color:#0f766e;font-weight:700">🇻🇳 Ho Chi Minh City</a> ·
+<a href="/hanoi?lang=en" style="color:#0f766e;font-weight:700">🇻🇳 Hanoi</a> ·
+<a href="/manila?lang=en" style="color:#0f766e;font-weight:700">🇵🇭 Manila</a>
+— Southeast Asia toilets paired with parking in the local language, plus EV charging, pharmacy and clinic; no live vacancy count yet.</p>
 <h3>Good to know</h3>
 <p><strong>Is the vacancy live?</strong> Hong Kong and Macau car park cards show
 spaces left with the data update time. Where an operator provides no count, the
@@ -1962,8 +2200,17 @@ tap it and we will check and fix the listing.</p></section>"""
                 "Find a toilet with parking near you in Hong Kong and Macau: parking "
                 "near restrooms, live Hong Kong parking vacancy and Macau parking "
                 "vacancy, so you head straight to a space instead of circling in traffic.")
+    if lang in ("id", "vi", "fil"):
+        seo_title, seo_desc = {
+            "id": ("Toilet dengan parkir di Jakarta | Cari toilet dekat parkir",
+                   "Mengemudi di Jakarta dan butuh toilet? Cari toilet dengan parkir di dekat Anda, apotek dan stasiun pengisian EV."),
+            "vi": ("Nhà vệ sinh có bãi đỗ xe tại TP.HCM và Hà Nội | Tìm nhà vệ sinh gần bãi đỗ xe",
+                   "Lái xe tại TP.HCM hoặc Hà Nội và cần nhà vệ sinh? Tìm nhà vệ sinh có bãi đỗ xe gần bạn, nhà thuốc và trạm sạc xe điện."),
+            "fil": ("Palikuran na may paradahan sa Maynila | Hanapin ang palikuran malapit sa paradahan",
+                    "Nagmamaneho sa Maynila at kailangang magpalikuran? Hanapin ang palikuran na may paradahan malapit sa iyo, botika at EV charging."),
+        }[lang]
     return f"""<!DOCTYPE html>
-<html lang="{dict(zh='zh-Hant', th='th').get(lang, 'en')}"><head><meta charset="utf-8">
+<html lang="{HTML_LANG.get(lang, 'en')}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {seo_head("/", lang, seo_title, seo_desc)}
 <style>
@@ -2009,12 +2256,13 @@ footer a{{color:#52606d}}
 <button id="locate">{t['locate']}</button>
 <div id="out"></div>
 <h2 style="font-size:19px;margin:18px 0 8px">{t['cities_h']}</h2>
-<nav class="citylinks"><a href="/hong-kong?lang={lang}">{t['hk_page']}</a><a href="/macau?lang={lang}">{t['mo_page']}</a><a href="/singapore?lang={lang}">{t['sg_page']}</a><a href="/tokyo?lang={lang}">{t['tokyo_page']}</a><a href="/osaka?lang={lang}">{t['osaka_page']}</a><a href="/los-angeles?lang={lang}">{t['la_page']}</a><a href="/london?lang={lang}">{t['london_page']}</a><a href="/seoul?lang={lang}">{t['seoul_page']}</a><a href="/bangkok?lang={lang if lang in ("en","zh") else "th"}">{t['bangkok_page']}</a><a href="/seattle?lang={lang if lang in ("en","zh") else "en"}">{t['seattle_page']}</a><a href="/portland?lang={lang if lang in ("en","zh") else "en"}">{t['portland_page']}</a><a href="/san-francisco?lang={lang if lang in ("en","zh") else "en"}">{t['sf_page']}</a><a href="/san-diego?lang={lang if lang in ("en","zh") else "en"}">{t['sd_page']}</a><a href="/las-vegas?lang={lang if lang in ("en","zh") else "en"}">{t['lv_page']}</a></nav>
-{en_landing if not zh else ""}
+<nav class="citylinks"><a href="/hong-kong?lang={lang}">{t['hk_page']}</a><a href="/macau?lang={lang}">{t['mo_page']}</a><a href="/singapore?lang={lang}">{t['sg_page']}</a><a href="/tokyo?lang={lang}">{t['tokyo_page']}</a><a href="/osaka?lang={lang}">{t['osaka_page']}</a><a href="/los-angeles?lang={lang}">{t['la_page']}</a><a href="/london?lang={lang}">{t['london_page']}</a><a href="/seoul?lang={lang}">{t['seoul_page']}</a><a href="/bangkok?lang={lang if lang in ("en","zh") else "th"}">{t['bangkok_page']}</a><a href="/seattle?lang={lang if lang in ("en","zh") else "en"}">{t['seattle_page']}</a><a href="/portland?lang={lang if lang in ("en","zh") else "en"}">{t['portland_page']}</a><a href="/san-francisco?lang={lang if lang in ("en","zh") else "en"}">{t['sf_page']}</a><a href="/san-diego?lang={lang if lang in ("en","zh") else "en"}">{t['sd_page']}</a><a href="/las-vegas?lang={lang if lang in ("en","zh") else "en"}">{t['lv_page']}</a><a href="/jakarta?lang={lang if lang in ("en","zh","id") else "id"}">{t['jakarta_page']}</a><a href="/ho-chi-minh-city?lang={lang if lang in ("en","zh","vi") else "vi"}">{t['hcmc_page']}</a><a href="/hanoi?lang={lang if lang in ("en","zh","vi") else "vi"}">{t['hanoi_page']}</a><a href="/manila?lang={lang if lang in ("en","zh","fil") else "fil"}">{t['manila_page']}</a><a href="https://twpark.amrie.tw/?src=global">{'🇹🇼 台灣版' if zh else '🇹🇼 Taiwan'}</a></nav>
+{en_landing if lang == 'en' else ""}
+{share_button(lang)}
 <section class="box"><strong>✉️ {t['email_title']}</strong>
 <input id="email" type="email" placeholder="{t['email_ph']}" autocomplete="email">
 <button id="emailBtn">{t['email_btn']}</button><div id="emailMsg" class="meta"></div></section>
-<section class="box"><a href="/advertise?lang={lang}" style="font-weight:700;color:#0f766e">📣 {t['advertise']}</a>{'' if zh else ' — car parks, malls and petrol stations: email <a href="mailto:airi@amrie.tw" style="color:#0f766e;font-weight:700">airi@amrie.tw</a>'}</section>
+<section class="box"><a href="/advertise?lang={lang}" style="font-weight:700;color:#0f766e">📣 {t['advertise']}</a>{'' if lang != 'en' else ' — car parks, malls and petrol stations: email <a href="mailto:airi@amrie.tw" style="color:#0f766e;font-weight:700">airi@amrie.tw</a>'}</section>
 </main>
 <footer>
 停靠站 PitStop by AMRIE — Park &amp; Pee is a PitStop by AMRIE tool.<br>
@@ -2067,23 +2315,24 @@ async function search(){{
     if(kind==='parking'||kind==='toilet_parking'||kind==='charging')
       h+=`<div class="meta vac">${{c.vacancy_text}}</div>`;
     if(kind==='toilet_parking'&&c.live_parking_name)
-      h+=`<div class="meta vac">🅿️ ${{LANG==='zh'?'最近有空位':LANG==='th'?'ที่จอดว่างใกล้ที่สุด':'Nearest with live vacancy'}}：${{c.live_parking_name}}${{c.live_parking_local_name?' ('+c.live_parking_local_name+')':''}}（{t['from_toilet']} ${{c.live_parking_distance_m}} {t['away']}）・${{c.live_parking_vacancy_text}}</div>`;
+      h+=`<div class="meta vac">🅿️ ${{LANG==='zh'?'最近有空位':LANG==='th'?'ที่จอดว่างใกล้ที่สุด':LANG==='id'?'Terdekat dengan tempat kosong langsung':LANG==='vi'?'Gần nhất còn chỗ trực tiếp':LANG==='fil'?'Pinakamalapit na may live na bakante':'Nearest with live vacancy'}}：${{c.live_parking_name}}${{c.live_parking_local_name?' ('+c.live_parking_local_name+')':''}}（{t['from_toilet']} ${{c.live_parking_distance_m}} {t['away']}）・${{c.live_parking_vacancy_text}}</div>`;
     h+=`<div class="row"><a class="nav" href="${{c.maps_url}}" target="_blank" rel="noopener">{t['nav']}</a>
     <button class="report" onclick="report(this,'${{c.id}}','${{kind}}')">{t['report']}</button></div></div>`;
   }}
   out.innerHTML=h;
 }}
 async function report(btn,id,k){{
-  const reason=prompt(LANG==='zh'?'哪裡有誤？（不存在／不開放／須消費／名稱錯誤／其他）':LANG==='th'?'ข้อมูลผิดตรงไหน? (ไม่มีอยู่จริง / ไม่เปิดให้ใช้ / ต้องซื้อสินค้า / ชื่อผิด / อื่น ๆ)':'What is wrong? (gone / not open / purchase required / wrong name / other)');
+  const reason=prompt(LANG==='zh'?'哪裡有誤？（不存在／不開放／須消費／名稱錯誤／其他）':LANG==='th'?'ข้อมูลผิดตรงไหน? (ไม่มีอยู่จริง / ไม่เปิดให้ใช้ / ต้องซื้อสินค้า / ชื่อผิด / อื่น ๆ)':LANG==='id'?'Apa yang salah? (sudah tidak ada / tidak terbuka / harus membeli / nama salah / lainnya)':LANG==='vi'?'Sai ở đâu? (không còn / không mở / cần mua hàng / sai tên / khác)':LANG==='fil'?'Ano ang mali? (wala na / hindi bukas / kailangang bumili / maling pangalan / iba pa)':'What is wrong? (gone / not open / purchase required / wrong name / other)');
   if(reason===null)return;
   await fetch('/api/report',{{method:'POST',headers:{{'Content-Type':'application/json'}},
     body:JSON.stringify({{id:id,kind:k,reason:reason,lat:pos?pos.lat:null,lon:pos?pos.lon:null}})}});
   btn.textContent='{t['reported']}';btn.disabled=true;
 }}
+{SHARE_JS}
 document.getElementById('emailBtn').onclick=async()=>{{
   const email=document.getElementById('email').value;
   const r=await fetch('/api/subscribe',{{method:'POST',headers:{{'Content-Type':'application/json'}},
-    body:JSON.stringify({{email:email,lang:LANG}})}});
+    body:JSON.stringify({{email:email,lang:LANG,source:'home'+(_q.get('src')?':'+_q.get('src'):'')}})}});
   document.getElementById('emailMsg').textContent=r.ok?'{t['email_ok']}':'{t['email_bad']}';
 }};
 </script></body></html>"""
@@ -2698,6 +2947,215 @@ CITIES = {
                     "having no live count. Please rely on signs on site.",
         },
     },
+    "jakarta": {
+        "lat": -6.1754, "lon": 106.8272, "other": "bangkok", "live": "none",
+        "zh": {
+            "name": "雅加達", "other_name": "曼谷",
+            "title": "雅加達好泊車的洗手間｜Jakarta Toilet with Parking Park & Pee",
+            "desc": "在雅加達駕車急尿、Monas 一帶塞車找不到停車場？一鍵找雅加達好泊車的洗手間，"
+                    "洗手間配對最近停車場一起看，先決定再出發。",
+            "h1": "🚻🅿️ 雅加達好泊車的洗手間",
+            "pain": "雅加達塞車出名，駕車途中突然急尿，知道洗手間在哪還不夠，車停不下來一樣白費。"
+                    "這頁把洗手間與停車一起看；目前沒有即時車位數字，卡片會標明，出發前請以現場為準。",
+            "cta": "📍 用我的位置找雅加達好泊車的洗手間",
+            "demo": "先看 Monas 一帶的搜尋結果 →",
+            "source_h": "雅加達即時車位資料狀態",
+            "source": "目前尚未接通雅加達即時停車空位資料；這頁先以地圖資料顯示洗手間、停車場、"
+                      "便利店、充電站、藥局與診所位置並標明沒有即時數字，出發前請以現場標示為準。",
+        },
+        "en": {
+            "name": "Jakarta", "other_name": "Bangkok",
+            "title": "Jakarta Toilet with Parking | Find Parking Near Restrooms in Jakarta",
+            "desc": "Driving in Jakarta and need a toilet? Find a Jakarta toilet with parking "
+                    "near Monas, paired with the nearest car park, before you set off.",
+            "h1": "🚻🅿️ Jakarta toilet with parking",
+            "pain": "Jakarta traffic is famous for a reason. When you suddenly need a toilet "
+                    "mid-drive, knowing where one is does not help if you cannot stop the car. "
+                    "This page shows toilets and parking together; no live vacancy count is "
+                    "available yet, and cards say so.",
+            "cta": "📍 Find a Jakarta toilet with parking near me",
+            "demo": "See example results around Monas →",
+            "source_h": "Live vacancy data status",
+            "source": "No live Jakarta parking vacancy feed is connected yet, so this page "
+                    "shows toilets, car parks, minimarkets, EV charging, pharmacies and "
+                    "clinics from map data, labelled as having no live count. Please rely "
+                    "on signs on site.",
+        },
+        "id": {
+            "name": "Jakarta", "other_name": "Bangkok",
+            "title": "Toilet dengan parkir di Jakarta | Cari toilet dekat parkir Park & Pee",
+            "desc": "Mengemudi di Jakarta dan butuh toilet, macet di sekitar Monas dan sulit "
+                    "mencari parkir? Cari toilet dengan parkir di Jakarta, dipasangkan dengan "
+                    "area parkir terdekat sebelum berangkat.",
+            "h1": "🚻🅿️ Toilet dengan parkir di Jakarta",
+            "pain": "Macet Jakarta terkenal. Saat mengemudi dan tiba-tiba butuh toilet, tahu "
+                    "lokasinya saja tidak cukup kalau mobil tidak bisa berhenti. Halaman ini "
+                    "menampilkan toilet dan parkir bersamaan; belum ada angka ketersediaan "
+                    "langsung, dan kartu akan menyebutkannya. Ikuti tanda di lokasi.",
+            "cta": "📍 Cari toilet dengan parkir di dekat saya di Jakarta",
+            "demo": "Lihat contoh hasil di sekitar Monas →",
+            "source_h": "Status data ketersediaan parkir langsung",
+            "source": "Belum ada data ketersediaan parkir langsung Jakarta yang terhubung; "
+                    "halaman ini menampilkan toilet, area parkir, minimarket, stasiun "
+                    "pengisian EV, apotek dan klinik dari data peta, ditandai tanpa angka "
+                    "langsung. Ikuti tanda di lokasi.",
+        },
+    },
+    "ho-chi-minh-city": {
+        "lat": 10.7725, "lon": 106.6980, "other": "hanoi", "live": "none",
+        "zh": {
+            "name": "胡志明市", "other_name": "河內",
+            "title": "胡志明市好泊車的洗手間｜Ho Chi Minh City Toilet with Parking Park & Pee",
+            "desc": "在胡志明市駕車急尿、濱城市場一帶找不到停車場？一鍵找胡志明市好泊車的洗手間，"
+                    "洗手間配對最近停車場一起看，先決定再出發。",
+            "h1": "🚻🅿️ 胡志明市好泊車的洗手間",
+            "pain": "胡志明市第一郡車流密集，駕車途中突然急尿，知道洗手間在哪還不夠，車停不下來一樣白費。"
+                    "這頁把洗手間與停車一起看；目前沒有即時車位數字，卡片會標明，出發前請以現場為準。",
+            "cta": "📍 用我的位置找胡志明市好泊車的洗手間",
+            "demo": "先看濱城市場一帶的搜尋結果 →",
+            "source_h": "胡志明市即時車位資料狀態",
+            "source": "目前尚未接通胡志明市即時停車空位資料；這頁先以地圖資料顯示洗手間、停車場、"
+                      "便利店、充電站、藥局與診所位置並標明沒有即時數字，出發前請以現場標示為準。",
+        },
+        "en": {
+            "name": "Ho Chi Minh City", "other_name": "Hanoi",
+            "title": "Ho Chi Minh City Toilet with Parking | Find Parking Near Restrooms in Saigon",
+            "desc": "Driving in Ho Chi Minh City and need a toilet? Find a toilet with parking "
+                    "near Ben Thanh Market, paired with the nearest car park, before you set off.",
+            "h1": "🚻🅿️ Ho Chi Minh City toilet with parking",
+            "pain": "District 1 traffic is dense and stopping is the hard part. When you "
+                    "suddenly need a toilet mid-drive, this page shows toilets and parking "
+                    "together; no live vacancy count is available yet, and cards say so.",
+            "cta": "📍 Find a Ho Chi Minh City toilet with parking near me",
+            "demo": "See example results around Ben Thanh Market →",
+            "source_h": "Live vacancy data status",
+            "source": "No live Ho Chi Minh City parking vacancy feed is connected yet, so this "
+                    "page shows locations from map data, labelled as having no live count. "
+                    "Please rely on signs on site.",
+        },
+        "vi": {
+            "name": "TP. Hồ Chí Minh", "other_name": "Hà Nội",
+            "title": "Nhà vệ sinh có bãi đỗ xe tại TP. Hồ Chí Minh | Tìm nhà vệ sinh gần bãi đỗ xe Park & Pee",
+            "desc": "Lái xe tại TP. Hồ Chí Minh và cần nhà vệ sinh, kẹt xe quanh chợ Bến Thành "
+                    "không tìm được bãi đỗ? Tìm nhà vệ sinh có bãi đỗ xe, kèm bãi đỗ gần nhất "
+                    "trước khi đi.",
+            "h1": "🚻🅿️ Nhà vệ sinh có bãi đỗ xe tại TP. Hồ Chí Minh",
+            "pain": "Quận 1 xe cộ đông đúc, khó nhất là dừng xe được. Khi đang lái mà cần nhà "
+                    "vệ sinh gấp, trang này hiển thị nhà vệ sinh cùng bãi đỗ xe; chưa có số "
+                    "chỗ trống trực tiếp và thẻ sẽ ghi rõ. Hãy theo biển báo tại chỗ.",
+            "cta": "📍 Tìm nhà vệ sinh có bãi đỗ xe gần tôi tại TP. Hồ Chí Minh",
+            "demo": "Xem kết quả mẫu quanh chợ Bến Thành →",
+            "source_h": "Trạng thái dữ liệu chỗ trống trực tiếp",
+            "source": "Chưa kết nối dữ liệu chỗ trống bãi đỗ trực tiếp tại TP. Hồ Chí Minh; "
+                    "trang này hiển thị nhà vệ sinh, bãi đỗ xe, cửa hàng tiện lợi, trạm sạc "
+                    "xe điện, nhà thuốc và phòng khám từ dữ liệu bản đồ, ghi rõ không có số "
+                    "trực tiếp. Hãy theo biển báo tại chỗ.",
+        },
+    },
+    "hanoi": {
+        "lat": 21.0285, "lon": 105.8542, "other": "ho-chi-minh-city", "live": "none",
+        "zh": {
+            "name": "河內", "other_name": "胡志明市",
+            "title": "河內好泊車的洗手間｜Hanoi Toilet with Parking Park & Pee",
+            "desc": "在河內駕車急尿、還劍湖一帶找不到停車場？一鍵找河內好泊車的洗手間，"
+                    "洗手間配對最近停車場一起看，先決定再出發。",
+            "h1": "🚻🅿️ 河內好泊車的洗手間",
+            "pain": "河內老城區街道窄、車流密集，駕車途中突然急尿最怕車停不下來。"
+                    "這頁把洗手間與停車一起看；目前沒有即時車位數字，卡片會標明，出發前請以現場為準。",
+            "cta": "📍 用我的位置找河內好泊車的洗手間",
+            "demo": "先看還劍湖一帶的搜尋結果 →",
+            "source_h": "河內即時車位資料狀態",
+            "source": "目前尚未接通河內即時停車空位資料；這頁先以地圖資料顯示洗手間、停車場、"
+                      "便利店、充電站、藥局與診所位置並標明沒有即時數字，出發前請以現場標示為準。",
+        },
+        "en": {
+            "name": "Hanoi", "other_name": "Ho Chi Minh City",
+            "title": "Hanoi Toilet with Parking | Find Parking Near Restrooms in Hanoi",
+            "desc": "Driving in Hanoi and need a toilet? Find a Hanoi toilet with parking near "
+                    "Hoan Kiem Lake, paired with the nearest car park, before you set off.",
+            "h1": "🚻🅿️ Hanoi toilet with parking",
+            "pain": "Old Quarter streets are narrow and busy; mid-drive, stopping the car is "
+                    "the hard part. This page shows toilets and parking together; no live "
+                    "vacancy count is available yet, and cards say so.",
+            "cta": "📍 Find a Hanoi toilet with parking near me",
+            "demo": "See example results around Hoan Kiem Lake →",
+            "source_h": "Live vacancy data status",
+            "source": "No live Hanoi parking vacancy feed is connected yet, so this page shows "
+                    "locations from map data, labelled as having no live count. Please rely "
+                    "on signs on site.",
+        },
+        "vi": {
+            "name": "Hà Nội", "other_name": "TP. Hồ Chí Minh",
+            "title": "Nhà vệ sinh có bãi đỗ xe tại Hà Nội | Tìm nhà vệ sinh gần bãi đỗ xe Park & Pee",
+            "desc": "Lái xe tại Hà Nội và cần nhà vệ sinh, quanh hồ Hoàn Kiếm không tìm được bãi "
+                    "đỗ? Tìm nhà vệ sinh có bãi đỗ xe, kèm bãi đỗ gần nhất trước khi đi.",
+            "h1": "🚻🅿️ Nhà vệ sinh có bãi đỗ xe tại Hà Nội",
+            "pain": "Phố cổ đường hẹp, xe cộ đông; đang lái mà cần nhà vệ sinh gấp thì khó nhất "
+                    "là dừng xe. Trang này hiển thị nhà vệ sinh cùng bãi đỗ xe; chưa có số chỗ "
+                    "trống trực tiếp và thẻ sẽ ghi rõ. Hãy theo biển báo tại chỗ.",
+            "cta": "📍 Tìm nhà vệ sinh có bãi đỗ xe gần tôi tại Hà Nội",
+            "demo": "Xem kết quả mẫu quanh hồ Hoàn Kiếm →",
+            "source_h": "Trạng thái dữ liệu chỗ trống trực tiếp",
+            "source": "Chưa kết nối dữ liệu chỗ trống bãi đỗ trực tiếp tại Hà Nội; trang này "
+                    "hiển thị nhà vệ sinh, bãi đỗ xe, cửa hàng tiện lợi, trạm sạc xe điện, "
+                    "nhà thuốc và phòng khám từ dữ liệu bản đồ, ghi rõ không có số trực tiếp. "
+                    "Hãy theo biển báo tại chỗ.",
+        },
+    },
+    "manila": {
+        "lat": 14.5826, "lon": 120.9787, "other": "jakarta", "live": "none",
+        "zh": {
+            "name": "馬尼拉", "other_name": "雅加達",
+            "title": "馬尼拉好泊車的洗手間｜Manila Toilet with Parking Park & Pee",
+            "desc": "在馬尼拉駕車急尿、Ermita 一帶塞車找不到停車場？一鍵找馬尼拉好泊車的洗手間，"
+                    "洗手間配對最近停車場一起看，先決定再出發。",
+            "h1": "🚻🅿️ 馬尼拉好泊車的洗手間",
+            "pain": "馬尼拉塞車出名，駕車途中突然急尿，知道洗手間在哪還不夠，車停不下來一樣白費。"
+                    "這頁把洗手間與停車一起看；目前沒有即時車位數字，卡片會標明，出發前請以現場為準。",
+            "cta": "📍 用我的位置找馬尼拉好泊車的洗手間",
+            "demo": "先看 Ermita 一帶的搜尋結果 →",
+            "source_h": "馬尼拉即時車位資料狀態",
+            "source": "目前尚未接通馬尼拉即時停車空位資料；這頁先以地圖資料顯示洗手間、停車場、"
+                      "便利店、充電站、藥局與診所位置並標明沒有即時數字，出發前請以現場標示為準。",
+        },
+        "en": {
+            "name": "Manila", "other_name": "Jakarta",
+            "title": "Manila Toilet with Parking | Find Parking Near Restrooms in Manila",
+            "desc": "Driving in Manila and need a toilet? Find a Manila toilet with parking "
+                    "near Ermita, paired with the nearest car park, before you set off.",
+            "h1": "🚻🅿️ Manila toilet with parking",
+            "pain": "Manila traffic is famous for a reason. When you suddenly need a toilet "
+                    "mid-drive, knowing where one is does not help if you cannot stop the car. "
+                    "This page shows toilets and parking together; no live vacancy count is "
+                    "available yet, and cards say so.",
+            "cta": "📍 Find a Manila toilet with parking near me",
+            "demo": "See example results around Ermita →",
+            "source_h": "Live vacancy data status",
+            "source": "No live Manila parking vacancy feed is connected yet, so this page shows "
+                    "locations from map data, labelled as having no live count. Please rely "
+                    "on signs on site.",
+        },
+        "fil": {
+            "name": "Maynila", "other_name": "Jakarta",
+            "title": "Palikuran na may paradahan sa Maynila | Hanapin ang palikuran malapit sa paradahan Park & Pee",
+            "desc": "Nagmamaneho sa Maynila at kailangang magpalikuran, trapik sa Ermita at "
+                    "walang paradahan? Hanapin ang palikuran na may paradahan, kasama ang "
+                    "pinakamalapit na paradahan bago umalis.",
+            "h1": "🚻🅿️ Palikuran na may paradahan sa Maynila",
+            "pain": "Kilala ang trapik sa Maynila. Kapag biglang kailangang magpalikuran "
+                    "habang nagmamaneho, hindi sapat na alam mo kung nasaan ito kung hindi mo "
+                    "maihinto ang kotse. Ipinapakita ng pahinang ito ang palikuran at "
+                    "paradahan nang magkasama; wala pang live na bilang ng bakante at "
+                    "nakasaad ito sa mga card. Sundan ang karatula sa lugar.",
+            "cta": "📍 Hanapin ang palikuran na may paradahan malapit sa akin sa Maynila",
+            "demo": "Tingnan ang halimbawang resulta sa Ermita →",
+            "source_h": "Status ng live na datos ng bakante",
+            "source": "Wala pang nakakonektang live na datos ng bakanteng paradahan sa Maynila; "
+                    "ipinapakita ng pahinang ito ang palikuran, paradahan, convenience store, "
+                    "EV charging, botika at klinika mula sa datos ng mapa, na may markang "
+                    "walang live na bilang. Sundan ang karatula sa lugar.",
+        },
+    },
 }
 
 _FEATURES = {
@@ -2725,6 +3183,30 @@ _FEATURES = {
            ("⚡ สถานีชาร์จรถยนต์ไฟฟ้า", "แถวด่วน: แบรนด์ กำลังไฟ และจำนวนช่องชาร์จเท่าที่มีในแผนที่ ไม่มีข้อมูลสถานะแบบเรียลไทม์จะระบุไว้"),
            ("💊 ร้านขายยา", "แถวด่วน: ร้านขายยาใกล้คุณ เวลาเปิดเท่าที่มีในแผนที่"),
            ("🏥 คลินิก", "แถวด่วน: คลินิกใกล้คุณ เวลาเปิดเท่าที่มีในแผนที่")],
+    "id": [("🚻 Toilet", "Hanya toilet umum dan tempat yang terbuka untuk publik; sekolah dan tempat terbatas tidak ditampilkan, toilet yang harus membeli ditandai."),
+           ("🚻🅿️ Toilet dengan parkir", "Pencarian utama: tiap toilet dipasangkan dengan parkir terdekat dan jarak jalannya, plus sisa tempat langsung di kota yang punya data."),
+           ("🅿️ Tempat parkir", "Tempat parkir tepi jalan dengan nomor, kapasitas, jam berbayar dan batas waktu bila ada di peta."),
+           ("🏢🅿️ Area parkir", "Area parkir pemerintah atau komersial beserta alamat; Jakarta menampilkan lokasi dengan status data langsung ditandai."),
+           ("🏪 Minimarket", "Merek plus cabang atau alamat — cadangan andal saat butuh cepat."),
+           ("⚡ Stasiun pengisian EV", "Baris darurat: merek, daya dan jumlah tempat bila ada di peta; tanpa status langsung akan ditandai."),
+           ("💊 Apotek", "Baris darurat: apotek di dekat Anda, jam buka bila ada di peta."),
+           ("🏥 Klinik", "Baris darurat: klinik di dekat Anda, jam buka bila ada di peta.")],
+    "vi": [("🚻 Nhà vệ sinh", "Chỉ nhà vệ sinh công cộng và nơi mở cho công chúng; trường học và nơi hạn chế không hiển thị, nhà vệ sinh cần mua hàng sẽ được ghi rõ."),
+           ("🚻🅿️ Nhà vệ sinh có bãi đỗ xe", "Tìm kiếm chính: mỗi nhà vệ sinh kèm bãi đỗ gần nhất và khoảng cách đi bộ, cùng số chỗ trống trực tiếp ở thành phố có dữ liệu."),
+           ("🅿️ Chỗ đỗ xe", "Chỗ đỗ ven đường với số chỗ, sức chứa, giờ thu phí và thời gian đỗ tối đa nếu có trên bản đồ."),
+           ("🏢🅿️ Bãi đỗ xe", "Bãi đỗ công hoặc thương mại kèm địa chỉ; TP.HCM và Hà Nội hiển thị vị trí với trạng thái dữ liệu trực tiếp được ghi rõ."),
+           ("🏪 Cửa hàng tiện lợi", "Thương hiệu kèm chi nhánh hoặc địa chỉ — phương án dự phòng đáng tin khi cần gấp."),
+           ("⚡ Trạm sạc xe điện", "Hàng cần ngay: thương hiệu, công suất và số chỗ sạc nếu có trên bản đồ; không có trạng thái trực tiếp sẽ ghi rõ."),
+           ("💊 Nhà thuốc", "Hàng cần ngay: nhà thuốc gần bạn, giờ mở cửa nếu có trên bản đồ."),
+           ("🏥 Phòng khám", "Hàng cần ngay: phòng khám gần bạn, giờ mở cửa nếu có trên bản đồ.")],
+    "fil": [("🚻 Palikuran", "Pampublikong palikuran at lugar na bukas sa publiko lamang; hindi kasama ang paaralan at limitadong lugar, at may marka ang kailangang bumili."),
+            ("🚻🅿️ Palikuran na may paradahan", "Pangunahing paghahanap: bawat palikuran kasama ang pinakamalapit na paradahan at layo ng lakad, plus live na bakante sa mga lungsod na may datos."),
+            ("🅿️ Espasyo sa paradahan", "Espasyo sa gilid ng kalsada na may numero, kapasidad, oras na may bayad at pinakamahabang paradahan kung nasa mapa."),
+            ("🏢🅿️ Lugar ng paradahan", "Pampubliko o komersyal na paradahan kasama ang address; ipinapakita ng Maynila ang lokasyon na may markang status ng live na datos."),
+            ("🏪 Convenience store", "Brand plus sangay o address — maaasahang reserba kapag nagmamadali."),
+            ("⚡ Istasyon ng pag-charge ng EV", "Hanay na kailangan ngayon: brand, lakas at bilang ng puwesto kung nasa mapa; walang live na status ay mamarkahan."),
+            ("💊 Botika", "Hanay na kailangan ngayon: botika malapit sa iyo, oras ng bukas kung nasa mapa."),
+            ("🏥 Klinika", "Hanay na kailangan ngayon: klinika malapit sa iyo, oras ng bukas kung nasa mapa.")],
 }
 
 
@@ -2732,17 +3214,23 @@ def render_city(city, lang="zh"):
     """港澳落地頁：痛點、五功能、即時空位來源致謝、連回首頁查詢、email 名單。"""
     c = CITIES[city]
     zh = lang == "zh"
-    th = lang == "th" and "th" in c
-    if lang == "th" and not th:
+    local = lang in ("th", "id", "vi", "fil") and lang in c
+    if lang in ("th", "id", "vi", "fil") and not local:
         lang = "en"
     t = c[lang if lang in c else "en"]
     path = "/" + city
     feats = "".join(f"<li><strong>{h}</strong> — {d}</li>" for h, d in _FEATURES[lang])
-    email_h = {"zh": "新城市推出時通知我", "th": "แจ้งเตือนเมื่อเปิดเมืองใหม่"}.get(lang, "Tell me when new cities launch")
+    email_h = {"zh": "新城市推出時通知我", "th": "แจ้งเตือนเมื่อเปิดเมืองใหม่", "id": "Beri tahu saya saat kota baru dibuka", "vi": "Thông báo khi có thành phố mới", "fil": "Sabihan ako pag may bagong lungsod"}.get(lang, "Tell me when new cities launch")
     city_keywords = None
-    if th:
-        city_keywords = ("ห้องน้ำที่มีที่จอดรถ กรุงเทพฯ,หาห้องน้ำใกล้ที่จอดรถ,ที่จอดรถกรุงเทพฯ,"
-                         "ลานจอดรถสุขุมวิท,ห้องน้ำสาธารณะกรุงเทพฯ,ร้านสะดวกซื้อใกล้ฉัน")
+    _local_kw = {
+        ("bangkok", "th"): "ห้องน้ำที่มีที่จอดรถ กรุงเทพฯ,หาห้องน้ำใกล้ที่จอดรถ,ที่จอดรถกรุงเทพฯ,ลานจอดรถสุขุมวิท,ห้องน้ำสาธารณะกรุงเทพฯ,ร้านสะดวกซื้อใกล้ฉัน",
+        ("jakarta", "id"): "toilet dengan parkir Jakarta,cari toilet dekat parkir,parkir Jakarta,area parkir Monas,toilet umum Jakarta,minimarket terdekat,apotek terdekat,stasiun pengisian EV Jakarta",
+        ("ho-chi-minh-city", "vi"): "nhà vệ sinh có bãi đỗ xe TP.HCM,tìm nhà vệ sinh gần bãi đỗ xe,bãi đỗ xe quận 1,nhà vệ sinh công cộng Sài Gòn,cửa hàng tiện lợi gần đây,nhà thuốc gần đây,trạm sạc xe điện TP.HCM",
+        ("hanoi", "vi"): "nhà vệ sinh có bãi đỗ xe Hà Nội,tìm nhà vệ sinh gần bãi đỗ xe,bãi đỗ xe Hoàn Kiếm,nhà vệ sinh công cộng Hà Nội,cửa hàng tiện lợi gần đây,nhà thuốc gần đây,trạm sạc xe điện Hà Nội",
+        ("manila", "fil"): "palikuran na may paradahan Maynila,hanapin palikuran malapit sa paradahan,paradahan Maynila,pampublikong palikuran,convenience store malapit,botika malapit,EV charging Maynila",
+    }
+    if local:
+        city_keywords = _local_kw.get((city, lang))
     elif not zh:
         _kw = {
             "hong-kong": "Hong Kong toilet with parking,find toilet with parking Hong Kong,parking near restroom Hong Kong,Hong Kong parking vacancy,Hong Kong car park vacancy,live parking spaces Hong Kong",
@@ -2759,10 +3247,14 @@ def render_city(city, lang="zh"):
             "san-francisco": "San Francisco toilet with parking,find toilet with parking San Francisco,parking near restroom San Francisco,Union Square parking,San Francisco car park",
             "san-diego": "San Diego toilet with parking,find toilet with parking San Diego,parking near restroom San Diego,Gaslamp Quarter parking,San Diego car park",
             "las-vegas": "Las Vegas toilet with parking,find toilet with parking Las Vegas,parking near restroom Las Vegas,Las Vegas Strip parking,Las Vegas car park",
+            "jakarta": "Jakarta toilet with parking,find toilet with parking Jakarta,parking near restroom Jakarta,Jakarta car park,Monas parking",
+            "ho-chi-minh-city": "Ho Chi Minh City toilet with parking,find toilet with parking Saigon,parking near restroom Ho Chi Minh City,Ben Thanh parking,Saigon car park",
+            "hanoi": "Hanoi toilet with parking,find toilet with parking Hanoi,parking near restroom Hanoi,Hoan Kiem parking,Hanoi car park",
+            "manila": "Manila toilet with parking,find toilet with parking Manila,parking near restroom Manila,Ermita parking,Manila car park",
         }
         city_keywords = _kw.get(city)
     return f"""<!DOCTYPE html>
-<html lang="{dict(zh='zh-Hant', th='th').get(lang, 'en')}"><head><meta charset="utf-8">
+<html lang="{HTML_LANG.get(lang, 'en')}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {seo_head(path, lang, t['title'], t['desc'], keywords=city_keywords)}
 <style>
@@ -2788,35 +3280,38 @@ footer a{{color:#52606d}}
 <p>{t['pain']}</p>
 <a class="cta" href="/?lang={lang}">{t['cta']}</a>
 <a class="demo" href="/?lang={lang}&amp;lat={c['lat']}&amp;lon={c['lon']}">{t['demo']}</a>
-<h2>{dict(zh='五種搜尋＋急找區，一次找齊', th='ค้นหา 5 แบบ + แถวด่วนในที่เดียว').get(lang, 'Five searches plus an urgent row')}</h2>
+<h2>{dict(zh='五種搜尋＋急找區，一次找齊', th='ค้นหา 5 แบบ + แถวด่วนในที่เดียว', id='Lima pencarian + baris darurat', vi='Năm tìm kiếm + hàng cần ngay', fil='Limang paghahanap + hanay na kailangan ngayon').get(lang, 'Five searches plus an urgent row')}</h2>
 <ul>{feats}</ul>
 <h2>{t['source_h']}</h2>
 <p>{t['source']}</p>
-<p>{dict(zh='每張結果卡都有紅色「報告錯誤」鍵，如發現資料與現場不符，按一下報告，我們查證後會修正。', th='การ์ดผลลัพธ์ทุกใบมีปุ่มแจ้งข้อมูลผิดสีแดง หากหน้างานไม่ตรงกับข้อมูล กดแจ้งได้เลย เราจะตรวจสอบและแก้ไขให้').get(lang, 'Every result card has a red report button — tap it if something on site does not match, and we will check and fix it.')}</p>
+<p>{dict(zh='每張結果卡都有紅色「報告錯誤」鍵，如發現資料與現場不符，按一下報告，我們查證後會修正。', th='การ์ดผลลัพธ์ทุกใบมีปุ่มแจ้งข้อมูลผิดสีแดง หากหน้างานไม่ตรงกับข้อมูล กดแจ้งได้เลย เราจะตรวจสอบและแก้ไขให้', id='Setiap kartu hasil punya tombol laporan merah — ketuk bila kondisi di lokasi tidak sesuai, kami akan periksa dan perbaiki.', vi='Mỗi thẻ kết quả có nút báo lỗi màu đỏ — chạm vào nếu tại chỗ không khớp, chúng tôi sẽ kiểm tra và sửa.', fil='Bawat card ng resulta ay may pulang report button — pindutin kung hindi tugma sa lugar, susuriin at aayusin namin.').get(lang, 'Every result card has a red report button — tap it if something on site does not match, and we will check and fix it.')}</p>
 {('<h2>' + ('分區洗手間' if zh else 'Toilets by district') + '</h2><p>' + ' · '.join(
     f'<a href="{district_path(s2)}?lang={lang}">{DISTRICTS[s2][1 if zh else 2]}</a>'
     for s2 in PUBLISHED_DISTRICTS if DISTRICTS[s2][0] == city) + '</p>')
-  if city in ('hong-kong', 'macau') and not th else ''}
+  if city in ('hong-kong', 'macau') and not local else ''}
 <section class="box"><strong>✉️ {email_h}</strong>
-<input id="email" type="email" placeholder="{dict(zh='你的電郵地址', th='อีเมลของคุณ').get(lang, 'Your email')}" autocomplete="email">
-<button id="emailBtn">{dict(zh='通知我', th='แจ้งเตือนฉัน').get(lang, 'Notify me')}</button><div id="emailMsg" class="meta"></div></section>
-<p><a href="/?lang={lang}">← {dict(zh='返回首頁搜尋', th='กลับไปค้นหา').get(lang, 'Back to search')}</a> ·
-<a href="/{c['other']}?lang={lang if lang in ('zh','en') else 'en'}">{t['other_name']}{dict(zh='專頁', th='').get(lang, ' page')}</a> ·
-<a href="/advertise?lang={lang if lang in ('zh','en') else 'en'}">{dict(zh='廣告 / 合作', th='โฆษณา / ร่วมมือ').get(lang, 'Advertise / Partner')}</a></p>
+<input id="email" type="email" placeholder="{dict(zh='你的電郵地址', th='อีเมลของคุณ', id='Email Anda', vi='Email của bạn', fil='Email mo').get(lang, 'Your email')}" autocomplete="email">
+<button id="emailBtn">{dict(zh='通知我', th='แจ้งเตือนฉัน', id='Beri tahu saya', vi='Thông báo cho tôi', fil='Sabihan ako').get(lang, 'Notify me')}</button><div id="emailMsg" class="meta"></div></section>
+<p><a href="/?lang={lang}">← {dict(zh='返回首頁搜尋', th='กลับไปค้นหา', id='Kembali ke pencarian', vi='Quay lại tìm kiếm', fil='Bumalik sa paghahanap').get(lang, 'Back to search')}</a> ·
+<a href="/{c['other']}?lang={lang if lang in ('zh','en') or lang == CITY_LOCAL_LANG.get('/' + c['other']) else 'en'}">{t['other_name']}{dict(zh='專頁', th='', id='', vi='', fil='').get(lang, ' page')}</a> ·
+<a href="/advertise?lang={lang if lang in ('zh','en') else 'en'}">{dict(zh='廣告 / 合作', th='โฆษณา / ร่วมมือ', id='Iklan / Kemitraan', vi='Quảng cáo / Hợp tác', fil='Advertise / Partner').get(lang, 'Advertise / Partner')}</a> ·
+{twpark_link(lang)}</p>
+{share_button(lang)}
 </main>
 <footer>
 停靠站 PitStop by AMRIE — Park &amp; Pee is a PitStop by AMRIE tool.<br>
 地圖資料 © OpenStreetMap contributors（ODbL）。香港停車場即時車位資料來源：香港特別行政區政府運輸署／數字政策辦公室，經 DATA.GOV.HK 提供；知識產權屬香港特區政府及相關機構所有。澳門停車場即時車位資料來源：澳門特別行政區政府交通事務局（DSAT），經 data.gov.mo 開放數據平台提供。洛杉磯路邊感測資料來源：LADOT，經 data.lacity.org 提供。倫敦停車場資料：Powered by TfL Open Data。資料按現況提供，出發前請以現場為準。<br>
 Map data © OpenStreetMap contributors (ODbL). Hong Kong live parking vacancy data: Transport Department / Digital Policy Office, Government of the HKSAR, via DATA.GOV.HK; intellectual property rights belong to the Government of the HKSAR and the relevant organisations. Macau live parking vacancy data: Transport Bureau (DSAT), Macao SAR Government, via data.gov.mo. Los Angeles meter sensor data: LADOT via data.lacity.org. London car park data: Powered by TfL Open Data. Data provided as-is; please rely on conditions on site.
 </footer>
-<script>
+<script>{SHARE_JS}
 document.getElementById('emailBtn').onclick=async()=>{{
   const email=document.getElementById('email').value;
+  const _src=new URLSearchParams(location.search).get('src');
   const r=await fetch('/api/subscribe',{{method:'POST',headers:{{'Content-Type':'application/json'}},
-    body:JSON.stringify({{email:email,lang:"{lang}",source:"{city}"}})}});
+    body:JSON.stringify({{email:email,lang:"{lang}",source:"{city}"+(_src?":"+_src:"")}})}});
   document.getElementById('emailMsg').textContent=r.ok?
-    "{dict(zh='好，新城市推出時電郵通知你', th='เรียบร้อย จะอีเมลแจ้งเมื่อเปิดเมืองใหม่').get(lang, 'Done — we will email you at launch')}":
-    "{dict(zh='電郵格式似乎不正確，請再檢查', th='รูปแบบอีเมลไม่ถูกต้อง โปรดตรวจสอบ').get(lang, 'That email looks off; please check it')}";
+    "{dict(zh='好，新城市推出時電郵通知你', th='เรียบร้อย จะอีเมลแจ้งเมื่อเปิดเมืองใหม่', id='Siap — kami akan email saat dibuka', vi='Xong — chúng tôi sẽ gửi email khi mở', fil='Ayos — mag-eemail kami pag bukas na').get(lang, 'Done — we will email you at launch')}":
+    "{dict(zh='電郵格式似乎不正確，請再檢查', th='รูปแบบอีเมลไม่ถูกต้อง โปรดตรวจสอบ', id='Format email sepertinya salah; periksa lagi', vi='Email có vẻ chưa đúng; kiểm tra lại', fil='Mukhang mali ang email; pakisuri').get(lang, 'That email looks off; please check it')}";
 }};
 </script></body></html>"""
 
@@ -2861,7 +3356,13 @@ DISTRICTS = {
 # 首批（2026-12-30）：港 6 區＋澳 2 堂區；其餘照佇列每日一批
 PUBLISHED_DISTRICTS = ["yau-tsim-mong", "central-western", "wan-chai",
                        "kowloon-city", "sha-tin", "yuen-long",
-                       "se", "nossa-senhora-do-carmo"]
+                       "se", "nossa-senhora-do-carmo",
+                       # 第二批（2026-12-31）：香港東/南/深水埗/黃大仙/觀塘/葵青
+                       "eastern", "southern", "sham-shui-po",
+                       "wong-tai-sin", "kwun-tong", "kwai-tsing",
+                       # 第三批（2027-01-01）：香港荃灣/屯門/北區/大埔/西貢/離島（18區完成）
+                       "tsuen-wan", "tuen-mun", "north",
+                       "tai-po", "sai-kung", "islands"]
 
 
 def district_path(slug):
@@ -2949,17 +3450,32 @@ footer a{{color:#52606d}}
 <h2>{'五種搜尋，一次找齊' if zh else 'Five searches in one place'}</h2>
 <ul>{feats}</ul>
 <p>{'每張結果卡都有紅色「報告錯誤」鍵，如發現資料與現場不符，按一下報告，我們查證後會修正。' if zh else 'Every result card has a red report button — tap it if something on site does not match, and we will check and fix it.'}</p>
+{share_button(lang)}
+<section class="box"><strong>✉️ {'新城市開通，第一時間通知你' if zh else 'Get notified when new cities launch'}</strong>
+<input id="email" type="email" placeholder="{'你的電郵地址' if zh else 'Your email'}" autocomplete="email" style="width:100%;padding:13px;font-size:17px;border:1px solid #d5dbe3;border-radius:12px;margin:8px 0;box-sizing:border-box">
+<button id="emailBtn" style="width:100%;padding:13px;font-size:17px;font-weight:700;border:0;border-radius:12px;background:#1c2430;color:#fff;cursor:pointer">{'通知我' if zh else 'Notify me'}</button><div id="emailMsg" style="color:#52606d;font-size:15px"></div></section>
 <section class="box"><strong>📣 {'廣告 / 合作' if zh else 'Advertise / Partner'}</strong>
 <p>{'停車場、商場、油站商戶洽談置頂合作，電郵至' if zh else 'Car parks, malls and petrol stations: email'}
 <a href="mailto:airi@amrie.tw">airi@amrie.tw</a>{'即可。' if zh else ' to discuss sponsored placement.'}</p></section>
 <p>{'其他已推出分區：' if zh else 'More districts: '}{siblings}</p>
 <p><a href="/{city}?lang={lang}">← {city_zh + '專頁' if zh else city_en + ' page'}</a> ·
 <a href="/?lang={lang}">{'返回首頁搜尋' if zh else 'Back to search'}</a> ·
-<a href="/advertise?lang={lang}">{'廣告 / 合作' if zh else 'Advertise / Partner'}</a></p>
+<a href="/advertise?lang={lang}">{'廣告 / 合作' if zh else 'Advertise / Partner'}</a> ·
+{twpark_link(lang)}</p>
 </main>
 <footer>停靠站 PitStop by AMRIE — Park &amp; Pee is a PitStop by AMRIE tool.<br>地圖資料 © OpenStreetMap contributors（ODbL）。{src_zh}資料按現況提供，出發前請以現場為準。<br>
 Map data © OpenStreetMap contributors (ODbL). {src_en} Data provided as-is; please rely on conditions on site.</footer>
-</body></html>"""
+<script>{SHARE_JS}
+document.getElementById('emailBtn').onclick=async()=>{{
+  const email=document.getElementById('email').value;
+  const _src=new URLSearchParams(location.search).get('src');
+  const r=await fetch('/api/subscribe',{{method:'POST',headers:{{'Content-Type':'application/json'}},
+    body:JSON.stringify({{email:email,lang:"{lang}",source:"district:{slug}"+(_src?":"+_src:"")}})}});
+  document.getElementById('emailMsg').textContent=r.ok?
+    "{'好，新城市推出時電郵通知你' if zh else 'Done — we will email you at launch'}":
+    "{'電郵格式似乎不正確，請再檢查' if zh else 'That email looks off; please check it'}";
+}};
+</script></body></html>"""
 
 
 def render_advertise(lang="en"):
@@ -3033,8 +3549,8 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
         _lang = q.get("lang", [""])[0]
-        lang = _lang if _lang in ("en", "th", "zh") else default_lang(u.path)
-        if u.path in ("/", "/en", "/zh", "/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/los-angeles", "/london", "/seoul", "/bangkok", "/seattle", "/portland", "/san-francisco", "/san-diego", "/las-vegas", "/advertise"):
+        lang = _lang if _lang in ("en", "th", "zh", "id", "vi", "fil") else default_lang(u.path)
+        if u.path in ("/", "/en", "/zh", "/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/los-angeles", "/london", "/seoul", "/bangkok", "/seattle", "/portland", "/san-francisco", "/san-diego", "/las-vegas", "/jakarta", "/ho-chi-minh-city", "/hanoi", "/manila", "/advertise"):
             record_src(u.path, clean_src(q.get("src", [""])[0]))
         if u.path == "/en":
             self._send(200, render_home("en"), "text/html; charset=utf-8")
@@ -3042,7 +3558,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, render_home("zh"), "text/html; charset=utf-8")
         elif u.path == "/":
             self._send(200, render_home(lang), "text/html; charset=utf-8")
-        elif u.path in ("/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/los-angeles", "/london", "/seoul", "/bangkok", "/seattle", "/portland", "/san-francisco", "/san-diego", "/las-vegas"):
+        elif u.path in ("/hong-kong", "/macau", "/singapore", "/tokyo", "/osaka", "/los-angeles", "/london", "/seoul", "/bangkok", "/seattle", "/portland", "/san-francisco", "/san-diego", "/las-vegas", "/jakarta", "/ho-chi-minh-city", "/hanoi", "/manila"):
             self._send(200, render_city(u.path[1:], lang), "text/html; charset=utf-8")
         elif any(u.path == district_path(slug) for slug in PUBLISHED_DISTRICTS):
             slug = u.path.rsplit("/", 1)[1]
@@ -3098,7 +3614,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "invalid email"})
             append_queue(EMAIL_QUEUE, {"type": "subscribe", "email": email,
                                        "lang": str(payload.get("lang", "zh"))[:10],
-                                       "source": str(payload.get("source", "home"))[:30]})
+                                       "source": str(payload.get("source", "home"))[:60]})
             self._json(200, {"ok": True})
         else:
             self._json(404, {"error": "not found"})

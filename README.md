@@ -19,6 +19,7 @@ The global web app (`global/app.py`, Python standard library only) covers cities
 
 - **Live parking vacancy:** Hong Kong (data.gov.hk), Macau (DSAT), Singapore (data.gov.sg HDB + LTA DataMall), Los Angeles (LADOT meter sensors — vacant meters in real time)
 - **Location edition:** London, Seoul, Tokyo, Osaka, Bangkok (OpenStreetMap base; live sources added city by city where a free official API exists)
+- **Southeast Asia (v0.12.0):** Jakarta (Bahasa Indonesia), Ho Chi Minh City + Hanoi (Tiếng Việt), Manila (Filipino) — each city defaults to its local language with English/繁體中文 switching, five searches + urgent row + accessible filter, OpenStreetMap base with no live vacancy claimed
 - **US West Coast (v0.9.2):** six cities live — Los Angeles (live meter vacancy), Seattle, Portland, San Francisco, San Diego, Las Vegas. The latter five are location edition for now and say so honestly in the UI; no live vacancy is claimed where no free official API exists yet
 - Five one-tap choices everywhere: toilets / toilet with parking / parking spaces / car parks / convenience stores, plus an urgent row — EV charging (brand/power/bays where mapped, no live status claimed), pharmacy and clinic (opening hours where mapped) — and district SEO pages (e.g. Hong Kong's 18 districts, Macau parishes)
 - API keys are read from environment variables only (`DSAT_APPCODE`, `LTA_ACCOUNT_KEY`, `TFL_APP_KEY`) — never committed
@@ -71,7 +72,7 @@ The mobile web app offers five one-tap choices — toilet / toilet with easy par
 
 - **Hybrid freshness (optional):** when a Google Places API key is configured on the gateway, convenience-store results and venue names come from Google Places (fresher brand/branch data) within a hard monthly quota cap; past the cap — or with no key — everything falls back to OpenStreetMap automatically. Live parking always stays on TDX. Google data is never copied into OpenStreetMap.
 - **Report wrong data:** every result card has a red 「回報錯誤」(report error) button. Reports go to a persistent queue: closed/private places get flagged, repeated reports auto-hide the listing, and verified fixes are applied as an overlay — and contributed back to OpenStreetMap from the on-site report.
-- **Usage stats (aggregate only):** the web app counts queries in aggregate — by kind, city/district, source channel (`?src=`), language, device type, and success/empty — so operators can see whether anyone is actually using it. Raw IP addresses are never stored (visitor estimates use a salted, daily-rotating hash kept at most 30 days), precise GPS trails are never recorded, and no names, phone numbers, or accounts are collected. The homepage carries a short privacy note saying so, and a token-protected `/stats` page shows totals, last 7/30 days, and breakdowns.
+- **Usage stats (aggregate only):** the web app counts queries in aggregate — by kind, queried country/city/district, source channel (`?src=`), language, device type, and success/empty. Unique users are counted with an anonymous first-party cookie (random UUID, HttpOnly; only a salted hash is stored, so the same browser counts once across days); requests without a cookie fall back to a salted daily-rotating IP hash, reported separately. IP country/coarse region come from the offline DB-IP City Lite database (CC BY 4.0, attribution in the footer; raw IPs never leave the server or get stored), and `?src=test` marks internal test traffic, excluded from public totals. Precise GPS, names, phone numbers, and accounts are never collected. The homepage carries a short privacy note, and a token-protected `/stats` page shows totals and breakdowns.
 - **Share preview:** the homepage ships Open Graph / Twitter Card meta plus a 1200×630 `/og.png`, so links shared to Facebook, LINE, or X show a title, description, and image instead of a bare URL. Business inquiries go to the contact email in the page footer.
 
 ## Roadmap
@@ -84,6 +85,7 @@ The mobile web app offers five one-tap choices — toilet / toilet with easy par
 - [x] Google Places hybrid freshness with hard monthly quota cap, OSM fallback
 - [x] Global edition: Hong Kong / Macau / Singapore / Los Angeles live vacancy; London / Seoul / Tokyo / Osaka / Bangkok location edition; English-first UI
 - [x] US West Coast expansion (v0.9.1: Los Angeles live vacancy; Seattle / Portland / San Francisco / San Diego / Las Vegas location edition, honestly labelled)
+- [x] Southeast Asia expansion (v0.12.0: Jakarta / Ho Chi Minh City / Hanoi / Manila in local languages, honestly labelled, no live vacancy claimed)
 - [ ] MOENV official toilet layer
 - [ ] Geocoder (replace the small built-in place list)
 
