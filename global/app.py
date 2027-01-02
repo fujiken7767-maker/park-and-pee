@@ -24,10 +24,13 @@
 - Google 資料絕不抄進 OSM（授權違規）；回饋 OSM 只能用使用者現場回報/實地查證。
 - 無即時資料就老實標「無即時空位資料」，不假裝即時。
 """
+import hashlib
+import hmac
 import html
 import json
 import math
 import os
+import secrets
 import threading
 import time
 import urllib.parse
@@ -37,7 +40,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.12.3-ui-details"
+VERSION = "0.13.0-pro"
 PORT = int(os.environ.get("PORT", "8080"))
 SITE_URL = os.environ.get("SITE_URL", "https://global.amrie.tw").rstrip("/")
 REPORT_QUEUE = os.environ.get("REPORT_QUEUE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports.jsonl"))
@@ -99,6 +102,18 @@ LA_INV_API = "https://data.lacity.org/resource/s49e-q6j2.json"
 TFL_APP_KEY = os.environ.get("TFL_APP_KEY", "")
 TFL_PLACE_API = "https://api.tfl.gov.uk/Place/Type/CarPark"
 TFL_OCC_API = "https://api.tfl.gov.uk/Occupancy/CarPark"
+# Pro（2027-01-02 Ken哥拍板）：NT$60/月；急用（洗手間/好泊車的洗手間）不限次，
+# 其他查詢免費每天 10 次，Pro 不限＋收藏同步＋離線包＋家人 5 裝置。
+# 同一啟用碼台灣＋Global 共用，驗證對接台灣 gateway（規格預留，見 PRO_GATEWAY_URL：
+# POST {code, device_hash, platform:"global"} -> {ok, expires_at, devices_used, devices_max}；
+# 家人 5 裝置上限由 gateway 依 device_hash 計數）。未設定 gateway 時啟用回 503 老實標未開通，
+# 不假裝驗證成功。結帳連結 Gumroad 上架後以 env GUMROAD_PRO_URL 補，未設定顯示即將推出。
+PRO_GATEWAY_URL = os.environ.get("PRO_GATEWAY_URL", "")
+GUMROAD_PRO_URL = os.environ.get("GUMROAD_PRO_URL", "")
+PRO_PRICE_TWD = 60
+FREE_DAILY_LIMIT = 10
+URGENT_KINDS = ("toilet", "toilet_parking")  # 急用不限次，尿急時刻不能擋
+PRO_STATE_FILE = os.environ.get("PRO_STATE_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "pro_state.json"))
 
 KINDS = ["toilet", "toilet_parking", "parking_space", "parking", "convenience"]
 # 急找區（PitStop 生活資訊站，2026-12-30 Ken哥拍板）：充電站/藥局/診所，
@@ -1962,7 +1977,7 @@ SITEMAP_PAGES = [("/", "1.0", "daily"), ("/hong-kong", "0.9", "daily"),
                  ("/las-vegas", "0.8", "daily"),
                  ("/jakarta", "0.9", "daily"), ("/ho-chi-minh-city", "0.9", "daily"),
                  ("/hanoi", "0.9", "daily"), ("/manila", "0.9", "daily"),
-                 ("/advertise", "0.3", "monthly")]
+                 ("/advertise", "0.3", "monthly"), ("/pro", "0.5", "monthly")]
 
 
 def render_sitemap():
@@ -2266,7 +2281,7 @@ footer a{{color:#374151}}
 <section class="box"><strong>✉️ {t['email_title']}</strong>
 <input id="email" type="email" placeholder="{t['email_ph']}" autocomplete="email">
 <button id="emailBtn">{t['email_btn']}</button><div id="emailMsg" class="meta"></div></section>
-<section class="box"><a href="/advertise?lang={lang}" style="font-weight:700;color:#0f766e">📣 {t['advertise']}</a>{'' if lang != 'en' else ' — car parks, malls and petrol stations: email <a href="mailto:airi@amrie.tw" style="color:#0f766e;font-weight:700">airi@amrie.tw</a>'}</section>
+<section class="box"><a href="/pro?lang={lang}" style="font-weight:700;color:#0f766e">⭐ PitStop Pro NT$60</a> · <a href="/advertise?lang={lang}" style="font-weight:700;color:#0f766e">📣 {t['advertise']}</a>{'' if lang != 'en' else ' — car parks, malls and petrol stations: email <a href="mailto:airi@amrie.tw" style="color:#0f766e;font-weight:700">airi@amrie.tw</a>'}</section>
 </main>
 <footer>
 停靠站 PitStop by AMRIE — Park &amp; Pee is a PitStop by AMRIE tool.<br>
@@ -3543,6 +3558,166 @@ a{{color:#0f766e}}h1{{font-size:26px}}</style></head>
 </main></body></html>"""
 
 
+# ---------------- Pro 額度 / 啟用碼 / 收藏同步 / 離線包 ----------------
+_pro_lock = threading.Lock()
+
+def _pro_state():
+    try:
+        with open(PRO_STATE_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+            return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+def _pro_save(state):
+    try:
+        tmp = PRO_STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+        os.replace(tmp, PRO_STATE_FILE)
+        os.chmod(PRO_STATE_FILE, 0o600)
+    except OSError:
+        pass
+
+def _pro_secret(state):
+    if not state.get("secret"):
+        state["secret"] = secrets.token_hex(32)
+        _pro_save(state)
+    return state["secret"]
+
+def _device_id(handler):
+    cookie = handler.headers.get("Cookie") or ""
+    for part in cookie.split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == "pp_vid" and v:
+            return v[:80], False
+    return secrets.token_urlsafe(24), True
+
+def _pro_cookie_value(code_hash, expires_at, secret):
+    msg = f"{code_hash}.{expires_at}"
+    sig = hmac.new(secret.encode(), msg.encode(), hashlib.sha256).hexdigest()
+    return f"{msg}.{sig}"
+
+def _is_pro(handler):
+    cookie = handler.headers.get("Cookie") or ""
+    val = ""
+    for part in cookie.split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == "pp_pro":
+            val = v
+    if not val:
+        return False, ""
+    bits = val.rsplit(".", 2)
+    if len(bits) != 3:
+        return False, ""
+    code_hash, expires_at, sig = bits
+    try:
+        if int(expires_at) < int(time.time()):
+            return False, ""
+    except ValueError:
+        return False, ""
+    with _pro_lock:
+        secret = _pro_secret(_pro_state())
+    expect = hmac.new(secret.encode(), f"{code_hash}.{expires_at}".encode(),
+                      hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expect), code_hash
+
+def quota_check(handler, kind):
+    """回 (allowed, remaining, device_id, is_new_device)。急用與 Pro 不限次。"""
+    device, is_new = _device_id(handler)
+    if kind in URGENT_KINDS:
+        return True, None, device, is_new
+    pro, _ = _is_pro(handler)
+    if pro:
+        return True, None, device, is_new
+    today = datetime.now(HKT).strftime("%Y-%m-%d")
+    key = hashlib.sha256(device.encode()).hexdigest()[:32]
+    with _pro_lock:
+        state = _pro_state()
+        quota = state.setdefault("quota", {})
+        # 只留今天，避免檔案無限長
+        for old in [k for k in quota if not k.endswith(":" + today)]:
+            del quota[old]
+        used = int(quota.get(key + ":" + today, 0))
+        if used >= FREE_DAILY_LIMIT:
+            _pro_save(state)
+            return False, 0, device, is_new
+        quota[key + ":" + today] = used + 1
+        _pro_save(state)
+        return True, FREE_DAILY_LIMIT - used - 1, device, is_new
+
+def verify_activation_code(code, device):
+    """對接台灣 gateway 驗證同一啟用碼；未設定回 (None, {}) 表示未開通。"""
+    if not PRO_GATEWAY_URL:
+        return None, {}
+    payload = json.dumps({"code": code,
+                          "device_hash": hashlib.sha256(device.encode()).hexdigest(),
+                          "platform": "global"}).encode()
+    req = urllib.request.Request(PRO_GATEWAY_URL, data=payload,
+                                 headers={"Content-Type": "application/json",
+                                          "User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return False, {}
+    return bool(data.get("ok")), data
+
+PRO_TEXT = {
+ "en": ("PitStop Pro", "NT$60/month. Toilets and toilet-with-parking searches are always unlimited. Other searches: 10 free per day, unlimited with Pro. Pro also adds favourite sync, offline packs, and family sharing on up to 5 devices. One activation code works in Taiwan and Global.",
+        "Buy on Gumroad", "Checkout opening soon", "Already have a code?", "Activate", "Activation code",
+        "Business / advertising: airi@amrie.tw", "Back to home"),
+ "zh": ("停靠站 Pro", "NT$60／月。洗手間與好泊車的洗手間搜尋永遠不限次；其他搜尋免費每天 10 次，Pro 不限次。Pro 另含收藏同步、離線包、家人 5 台裝置共用。同一組啟用碼台灣版與 Global 版都能用。",
+        "到 Gumroad 購買", "結帳即將推出", "已經有啟用碼？", "啟用", "啟用碼",
+        "業務合作：airi@amrie.tw", "返回首頁"),
+ "th": ("PitStop Pro", "NT$60/เดือน ค้นหาห้องน้ำและห้องน้ำที่มีที่จอดรถไม่จำกัดเสมอ การค้นหาอื่นฟรีวันละ 10 ครั้ง Pro ไม่จำกัด พร้อมซิงก์รายการโปรด แพ็กออฟไลน์ และใช้ร่วมกันในครอบครัวสูงสุด 5 เครื่อง รหัสเดียวกันใช้ได้ทั้งไต้หวันและ Global",
+        "ซื้อที่ Gumroad", "ช่องทางชำระเงินเร็ว ๆ นี้", "มีรหัสแล้ว?", "เปิดใช้งาน", "รหัสเปิดใช้งาน",
+        "ธุรกิจ / โฆษณา: airi@amrie.tw", "กลับหน้าแรก"),
+ "id": ("PitStop Pro", "NT$60/bulan. Pencarian toilet dan toilet dengan parkir selalu tanpa batas. Pencarian lain gratis 10 kali per hari, Pro tanpa batas, plus sinkron favorit, paket offline, dan berbagi keluarga hingga 5 perangkat. Satu kode berlaku di Taiwan dan Global.",
+        "Beli di Gumroad", "Pembayaran segera dibuka", "Sudah punya kode?", "Aktifkan", "Kode aktivasi",
+        "Bisnis / iklan: airi@amrie.tw", "Kembali ke beranda"),
+ "vi": ("PitStop Pro", "NT$60/tháng. Tìm nhà vệ sinh và nhà vệ sinh có bãi đỗ xe luôn không giới hạn. Tìm kiếm khác miễn phí 10 lần/ngày, Pro không giới hạn, kèm đồng bộ mục yêu thích, gói ngoại tuyến và chia sẻ gia đình tối đa 5 thiết bị. Một mã dùng được ở Đài Loan và Global.",
+        "Mua trên Gumroad", "Thanh toán sắp mở", "Đã có mã?", "Kích hoạt", "Mã kích hoạt",
+        "Kinh doanh / quảng cáo: airi@amrie.tw", "Về trang chủ"),
+ "fil": ("PitStop Pro", "NT$60/buwan. Laging walang limitasyon ang paghahanap ng palikuran at palikuran na may paradahan. Ibang paghahanap: libre 10 kada araw, walang limitasyon sa Pro, kasama ang favourite sync, offline pack, at family sharing hanggang 5 device. Isang code para sa Taiwan at Global.",
+        "Bilhin sa Gumroad", "Malapit nang magbukas ang checkout", "May code ka na?", "I-activate", "Activation code",
+        "Negosyo / advertising: airi@amrie.tw", "Bumalik sa home"),
+}
+
+def render_pro(lang="en"):
+    t = PRO_TEXT.get(lang, PRO_TEXT["en"])
+    buy = (f'<p><a href="{html.escape(GUMROAD_PRO_URL, quote=True)}" style="display:inline-block;background:#0f766e;color:#fff;'
+           f'padding:14px 22px;border-radius:8px;font-weight:700;text-decoration:none">{t[2]}</a></p>'
+           if GUMROAD_PRO_URL else f"<p><strong>{t[3]}</strong></p>")
+    return f"""<!DOCTYPE html>
+<html lang="{lang}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{t[0]} | PitStop by AMRIE</title>
+<meta name="description" content="{html.escape(t[1][:150], quote=True)}">
+<link rel="canonical" href="{SITE_URL}/pro">
+<style>body{{margin:0;font-family:-apple-system,'PingFang TC','Microsoft JhengHei',sans-serif;background:#f6f7f9;color:#1c2430}}
+main{{max-width:640px;margin:0 auto;padding:20px 16px;line-height:1.7}}a{{color:#0f766e}}
+input{{font-size:17px;padding:12px;border:1px solid #cbd5e1;border-radius:8px;width:100%;box-sizing:border-box}}
+button{{font-size:17px;padding:12px 20px;border:0;border-radius:8px;background:#0f766e;color:#fff;font-weight:700;min-height:64px}}
+button:active{{transform:scale(.98)}}</style></head>
+<body><main><h1>⭐ {t[0]}</h1><p>{t[1]}</p>{buy}
+<h2>{t[4]}</h2>
+<p><input id="code" placeholder="{t[5]}" autocomplete="off"></p>
+<p><button id="act">{t[6]}</button></p><p id="msg"></p>
+<p><a href="mailto:airi@amrie.tw">{t[7]}</a></p>
+<p><a href="/">← {t[8]}</a> · <a href="/advertise">Advertise</a> ·
+<a href="/pro?lang=en">EN</a> · <a href="/pro?lang=zh">繁體中文</a></p>
+<footer style="color:#444444;font-size:12.5px">停靠站 PitStop by AMRIE — Park &amp; Pee is a PitStop by AMRIE tool.</footer>
+</main><script>
+document.getElementById('act').onclick=async()=>{{
+ const code=document.getElementById('code').value.trim();
+ const r=await fetch('/api/pro/activate',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{code:code}})}});
+ const d=await r.json().catch(()=>({{}}));
+ document.getElementById('msg').textContent=d.ok?'⭐ Pro OK':(d.error||'Error');
+}};
+</script></body></html>"""
+
+
 # ---------------- HTTP server ----------------
 class Handler(BaseHTTPRequestHandler):
     server_version = "park-and-pee-global/" + VERSION
@@ -3550,10 +3725,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # 安靜一點，micro 日誌別爆
         pass
 
-    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+    def _send(self, code, body, ctype="application/json; charset=utf-8", headers=None):
         data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        for k, v in (headers or []):
+            self.send_header(k, v)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         if self.command != "HEAD":
@@ -3562,8 +3739,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
-    def _json(self, code, obj):
-        self._send(code, json.dumps(obj, ensure_ascii=False))
+    def _json(self, code, obj, headers=None):
+        self._send(code, json.dumps(obj, ensure_ascii=False), headers=headers)
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
@@ -3587,6 +3764,33 @@ class Handler(BaseHTTPRequestHandler):
                        "text/html; charset=utf-8")
         elif u.path == "/advertise":
             self._send(200, render_advertise(lang), "text/html; charset=utf-8")
+        elif u.path == "/pro":
+            self._send(200, render_pro(lang), "text/html; charset=utf-8")
+        elif u.path == "/api/pro/status":
+            pro, _ = _is_pro(self)
+            self._json(200, {"pro": pro, "price_twd": PRO_PRICE_TWD,
+                             "free_daily_limit": FREE_DAILY_LIMIT,
+                             "urgent_unlimited": list(URGENT_KINDS),
+                             "checkout_ready": bool(GUMROAD_PRO_URL),
+                             "activation_ready": bool(PRO_GATEWAY_URL)})
+        elif u.path == "/api/pro/favorites":
+            pro, code_hash = _is_pro(self)
+            if not pro:
+                return self._json(403, {"error": "pro required", "pro_url": "/pro"})
+            with _pro_lock:
+                favs = _pro_state().get("favorites", {}).get(code_hash, [])
+            self._json(200, {"favorites": favs})
+        elif u.path == "/api/pro/offline":
+            pro, _ = _is_pro(self)
+            if not pro:
+                return self._json(403, {"error": "pro required", "pro_url": "/pro"})
+            try:
+                lat = float(q["lat"][0]); lon = float(q["lon"][0])
+            except (KeyError, ValueError):
+                return self._json(400, {"error": "lat/lon required"})
+            pack = {k: nearby(lat, lon, k, lang, 3000, False) for k in ALL_KINDS}
+            self._json(200, {"offline_pack": pack, "lat": lat, "lon": lon,
+                             "generated_at": int(time.time())})
         elif u.path == "/robots.txt":
             self._send(200, render_robots(), "text/plain; charset=utf-8")
         elif u.path == "/sitemap.xml":
@@ -3607,7 +3811,19 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 radius = 1200
             accessible = q.get("accessible", [""])[0] in ("1", "true", "yes")
-            self._json(200, nearby(lat, lon, kind, lang, radius, accessible))
+            allowed, remaining, device, is_new = quota_check(self, kind)
+            headers = []
+            if is_new:
+                headers.append(("Set-Cookie", f"pp_vid={device}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax"))
+            if not allowed:
+                return self._json(429, {"error": "free daily limit reached",
+                                        "free_daily_limit": FREE_DAILY_LIMIT,
+                                        "urgent_unlimited": list(URGENT_KINDS),
+                                        "pro_url": "/pro"}, headers=headers)
+            result = nearby(lat, lon, kind, lang, radius, accessible)
+            if remaining is not None:
+                result["free_remaining_today"] = remaining
+            self._json(200, result, headers=headers)
         else:
             self._json(404, {"error": "not found"})
 
@@ -3636,6 +3852,44 @@ class Handler(BaseHTTPRequestHandler):
                                        "lang": str(payload.get("lang", "zh"))[:10],
                                        "source": str(payload.get("source", "home"))[:60]})
             self._json(200, {"ok": True})
+        elif u.path == "/api/pro/activate":
+            code = str(payload.get("code", "")).strip()[:200]
+            if not code:
+                return self._json(400, {"error": "code required"})
+            device, is_new = _device_id(self)
+            ok, data = verify_activation_code(code, device)
+            if ok is None:
+                return self._json(503, {"error": "activation opening soon",
+                                        "checkout_ready": bool(GUMROAD_PRO_URL)})
+            if not ok:
+                return self._json(403, {"error": "invalid or expired code"})
+            expires_at = int(data.get("expires_at") or (time.time() + 31 * 86400))
+            code_hash = hashlib.sha256(code.encode()).hexdigest()
+            with _pro_lock:
+                secret = _pro_secret(_pro_state())
+            val = _pro_cookie_value(code_hash, expires_at, secret)
+            headers = [("Set-Cookie", f"pp_pro={val}; Path=/; Max-Age={max(0, expires_at - int(time.time()))}; HttpOnly; Secure; SameSite=Lax")]
+            if is_new:
+                headers.append(("Set-Cookie", f"pp_vid={device}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Lax"))
+            self._json(200, {"ok": True, "expires_at": expires_at,
+                             "devices_used": data.get("devices_used"),
+                             "devices_max": data.get("devices_max", 5)}, headers=headers)
+        elif u.path == "/api/pro/favorites":
+            pro, code_hash = _is_pro(self)
+            if not pro:
+                return self._json(403, {"error": "pro required", "pro_url": "/pro"})
+            favs = payload.get("favorites")
+            if not isinstance(favs, list) or len(favs) > 200:
+                return self._json(400, {"error": "favorites list required (max 200)"})
+            clean = []
+            for f in favs:
+                if isinstance(f, dict):
+                    clean.append({k: str(f.get(k, ""))[:200] for k in ("name", "kind", "lat", "lon")})
+            with _pro_lock:
+                state = _pro_state()
+                state.setdefault("favorites", {})[code_hash] = clean
+                _pro_save(state)
+            self._json(200, {"ok": True, "count": len(clean)})
         else:
             self._json(404, {"error": "not found"})
 

@@ -13,6 +13,8 @@ Taiwan first, now global. Free and open source.
 **Global (English by default):** https://global.amrie.tw/  
 **Global （繁體中文）:** https://global.amrie.tw/zh
 
+**PitStop Pro:** NT$60/month — toilet searches always unlimited; other searches 10 free/day, Pro unlimited + favourite sync + offline packs + family sharing (5 devices). One activation code for Taiwan + Global: https://global.amrie.tw/pro
+
 ## Global edition
 
 The global web app (`global/app.py`, Python standard library only) covers cities where parking is famously hard and toilets are hard to find, with an English-first interface plus local languages:

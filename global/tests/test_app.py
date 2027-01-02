@@ -354,7 +354,7 @@ class TestSeoAndLandingPages(unittest.TestCase):
         root = ET.fromstring(sm)  # 合法 XML
         locs = [e.text for e in root.iter()
                 if e.tag.endswith("}loc")]
-        self.assertEqual(len(locs), 45 + 2 * len(app.PUBLISHED_DISTRICTS))  # +東南亞四城×3語
+        self.assertEqual(len(locs), 47 + 2 * len(app.PUBLISHED_DISTRICTS))  # +東南亞四城×3語 +Pro×2
         # 英文預設：首頁 en 在根路徑、zh 在 /zh；城市預設語言乾淨路徑
         self.assertIn(app.SITE_URL + "/", locs)
         self.assertIn(app.SITE_URL + "/zh", locs)
@@ -928,3 +928,42 @@ class TestUiDetails(unittest.TestCase):
             self.assertIn("scale(.98)", doc)
             self.assertIn("#444444", doc)
             self.assertNotIn("#7a8794", doc)
+
+
+class TestPro(unittest.TestCase):
+    """2027-01-02 Ken哥拍板 Pro：NT$60/月、急用不限、其他免費每天10次。"""
+    def test_pro_pages_all_langs(self):
+        for lang in ("en","zh","th","id","vi","fil"):
+            doc = app.render_pro(lang)
+            self.assertIn("NT$60", doc)
+            self.assertIn("airi@amrie.tw", doc)
+            self.assertIn("/api/pro/activate", doc)
+    def test_urgent_unlimited_and_free_limit(self):
+        class H: headers = {}
+        import tempfile, os
+        old = app.PRO_STATE_FILE
+        app.PRO_STATE_FILE = os.path.join(tempfile.mkdtemp(), "pro.json")
+        try:
+            for _ in range(15):
+                ok, rem, dev, new = app.quota_check(H(), "toilet_parking")
+                self.assertTrue(ok); self.assertIsNone(rem)
+            class H2: headers = {"Cookie": "pp_vid=testdev"}
+            for i in range(10):
+                ok, rem, *_ = app.quota_check(H2(), "parking")
+                self.assertTrue(ok)
+            ok, rem, *_ = app.quota_check(H2(), "parking")
+            self.assertFalse(ok); self.assertEqual(rem, 0)
+            ok, *_ = app.quota_check(H2(), "toilet")
+            self.assertTrue(ok)
+        finally:
+            app.PRO_STATE_FILE = old
+    def test_activation_not_ready_without_gateway(self):
+        old = app.PRO_GATEWAY_URL; app.PRO_GATEWAY_URL = ""
+        try:
+            ok, data = app.verify_activation_code("X", "dev")
+            self.assertIsNone(ok)
+        finally:
+            app.PRO_GATEWAY_URL = old
+    def test_home_pro_link_and_sitemap(self):
+        self.assertIn("/pro?lang=en", app.render_home("en"))
+        self.assertIn("/pro", app.render_sitemap())
