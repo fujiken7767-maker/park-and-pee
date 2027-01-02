@@ -579,7 +579,7 @@ class BangkokTest(unittest.TestCase):
 
 class TestSeoDistricts(unittest.TestCase):
     def test_published_districts_render(self):
-        self.assertEqual(len(app.PUBLISHED_DISTRICTS), 20)
+        self.assertEqual(len(app.PUBLISHED_DISTRICTS), 26)
         for slug in app.PUBLISHED_DISTRICTS:
             for lang in ("zh", "en"):
                 doc = app.render_district(slug, lang)
@@ -906,3 +906,25 @@ class TestNoCookieNote(unittest.TestCase):
             low = doc.lower()
             for bad in ("cookie", "analytics", "tracking", "統計", "訪客記錄"):
                 self.assertNotIn(bad, low if bad.isascii() else doc)
+
+
+class TestUiDetails(unittest.TestCase):
+    """2027-01-02 UI 細節五項：按壓回饋/圓角階梯/停用對比/空狀態擴大/頁尾對比。"""
+    def test_home_ui_details(self):
+        doc = app.render_home("en")
+        self.assertIn("transition:transform .12s", doc)
+        self.assertIn(":active{transform:scale(.98)", doc)
+        self.assertIn("border-radius:16px", doc)   # 外層
+        self.assertIn("border-radius:8px", doc)    # 內層
+        self.assertIn("button:disabled{background:#e5e7eb;color:#374151", doc)
+        self.assertIn("footer{color:#444444", doc)
+        self.assertIn("expandBtn", doc)
+        self.assertIn("search(3000)", doc)
+        self.assertIn("gap:12px", doc)
+        self.assertIn("min-height:64px", doc)
+    def test_all_templates_footer_and_press(self):
+        for doc in (app.render_city("hong-kong", "zh"),
+                    app.render_advertise("en"), app.render_advertise("zh")):
+            self.assertIn("scale(.98)", doc)
+            self.assertIn("#444444", doc)
+            self.assertNotIn("#7a8794", doc)

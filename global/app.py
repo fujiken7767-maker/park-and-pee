@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "0.12.1-no-cookie-note"
+VERSION = "0.12.3-ui-details"
 PORT = int(os.environ.get("PORT", "8080"))
 SITE_URL = os.environ.get("SITE_URL", "https://global.amrie.tw").rstrip("/")
 REPORT_QUEUE = os.environ.get("REPORT_QUEUE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports.jsonl"))
@@ -1846,8 +1846,8 @@ async function sharePage(btn){
 def share_button(lang):
     label = {"zh": "📤 分享給朋友", "th": "📤 แชร์ให้เพื่อน", "id": "📤 Bagikan ke teman", "vi": "📤 Chia sẻ cho bạn bè", "fil": "📤 Ibahagi sa kaibigan"}.get(lang, "📤 Share with a friend")
     copied = {"zh": "✅ 連結已複製", "th": "✅ คัดลอกลิงก์แล้ว", "id": "✅ Tautan disalin", "vi": "✅ Đã sao chép liên kết", "fil": "✅ Nakopya ang link"}.get(lang, "✅ Link copied")
-    return (f'<button type="button" data-copied="{copied}" onclick="sharePage(this)" '
-            f'style="width:100%;margin:10px 0;padding:14px;font-size:17px;font-weight:700;'
+    return (f'<button type="button" class="press" data-copied="{copied}" onclick="sharePage(this)" '
+            f'style="width:100%;margin:12px 0;padding:14px;min-height:64px;font-size:17px;font-weight:700;'
             f'border:2px solid #0f766e;border-radius:16px;background:#fff;color:#0f766e;cursor:pointer">{label}</button>')
 
 
@@ -2215,36 +2215,40 @@ tap it and we will check and fix the listing.</p></section>"""
 {seo_head("/", lang, seo_title, seo_desc)}
 <style>
 *{{box-sizing:border-box}}body{{margin:0;font-family:-apple-system,'PingFang TC','Microsoft JhengHei',sans-serif;background:#f6f7f9;color:#1c2430}}
+button,.cta,.citylinks a,.nav,.press{{transition:transform .12s ease,box-shadow .12s ease}}
+button:active,.cta:active,.citylinks a:active,.nav:active,.press:active{{transform:scale(.98);box-shadow:none}}
+button:disabled{{background:#e5e7eb;color:#374151;cursor:default;transform:none}}
 header{{background:#0f766e;color:#fff;padding:18px 16px 14px}}
 header h1{{margin:0;font-size:26px}}header p{{margin:4px 0 0;opacity:.9}}
 .lang{{float:right;color:#fff;border:1px solid #ffffff88;border-radius:999px;padding:4px 12px;font-size:14px}}
 .lang a{{color:#fff;text-decoration:none}}
 main{{max-width:640px;margin:0 auto;padding:14px}}
-.kinds{{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}}
+.kinds{{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}}
 .kinds.urgent-row{{grid-template-columns:repeat(3,1fr)}}
-.kind.urgent{{font-size:16px;padding:13px 4px}}
-.kind{{font-size:19px;padding:16px 8px;border:2px solid #d5dbe3;border-radius:16px;background:#fff;cursor:pointer}}
+.kind.urgent{{font-size:16px;padding:13px 4px;min-height:64px}}
+.kind{{font-size:19px;padding:16px 8px;min-height:64px;border:2px solid #d5dbe3;border-radius:16px;background:#fff;cursor:pointer}}
 .kind .ico{{display:block;font-size:30px;margin-bottom:4px}}
 .kind.active{{border-color:#0f766e;background:#e6f4f1;font-weight:700}}
-#accessibleToggle{{width:100%;margin:10px 0 0;padding:13px;font-size:17px;border:2px solid #d5dbe3;border-radius:16px;background:#fff;cursor:pointer}}
+#accessibleToggle{{width:100%;margin:12px 0 0;padding:13px;min-height:64px;font-size:17px;border:2px solid #d5dbe3;border-radius:16px;background:#fff;cursor:pointer}}
 #accessibleToggle.active{{border-color:#7c3aed;background:#f3efff;font-weight:700}}
-#locate{{width:100%;margin:14px 0;padding:16px;font-size:20px;font-weight:700;border:0;border-radius:16px;background:#0f766e;color:#fff;cursor:pointer}}
+#locate{{width:100%;margin:14px 0;padding:16px;min-height:64px;font-size:20px;font-weight:700;border:0;border-radius:16px;background:#0f766e;color:#fff;cursor:pointer}}
 .card{{background:#fff;border-radius:16px;padding:14px 16px;margin:10px 0;box-shadow:0 1px 4px #0001}}
 .card h3{{margin:0 0 4px;font-size:19px}}
 .meta{{color:#52606d;font-size:15px;line-height:1.55}}
 .vac{{font-weight:700;color:#0f766e}}
 .badge{{display:inline-block;background:#fef3c7;color:#92400e;border-radius:999px;padding:1px 10px;font-size:13px;margin-left:6px}}
-.row{{display:flex;gap:10px;margin-top:10px}}
-.nav{{flex:1;text-align:center;padding:12px;border-radius:12px;background:#e6f4f1;color:#0f766e;font-weight:700;text-decoration:none}}
-.report{{padding:12px 16px;border-radius:12px;border:0;background:#dc2626;color:#fff;font-weight:700;cursor:pointer}}
-.note{{background:#fff7ed;border:1px solid #fed7aa;border-radius:12px;padding:12px 14px;margin:10px 0}}
+.row{{display:flex;gap:12px;margin-top:12px}}
+.nav{{flex:1;display:flex;align-items:center;justify-content:center;text-align:center;padding:12px;min-height:64px;border-radius:8px;background:#e6f4f1;color:#0f766e;font-weight:700;text-decoration:none}}
+.report{{padding:12px 16px;min-height:64px;border-radius:8px;border:0;background:#dc2626;color:#fff;font-weight:700;cursor:pointer}}
+.note{{background:#fff7ed;border:1px solid #fed7aa;border-radius:16px;padding:12px 14px;margin:10px 0}}
+#expandBtn{{width:100%;min-height:64px;margin:12px 0;padding:14px;font-size:18px;font-weight:700;border:2px solid #0f766e;border-radius:16px;background:#fff;color:#0f766e;cursor:pointer}}
 section.box{{background:#fff;border-radius:16px;padding:16px;margin:18px 0}}
-section.box input{{width:100%;padding:13px;font-size:17px;border:1px solid #d5dbe3;border-radius:12px;margin:8px 0}}
-section.box button{{width:100%;padding:13px;font-size:17px;font-weight:700;border:0;border-radius:12px;background:#1c2430;color:#fff;cursor:pointer}}
-footer{{color:#7a8794;font-size:12.5px;line-height:1.6;padding:8px 16px 28px;max-width:640px;margin:0 auto}}
-footer a{{color:#52606d}}
-.citylinks{{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:4px 0 14px}}
-.citylinks a{{text-align:center;padding:14px 8px;border-radius:16px;background:#fff;border:2px solid #0f766e;color:#0f766e;font-weight:700;text-decoration:none;font-size:16px}}
+section.box input{{width:100%;padding:13px;min-height:64px;font-size:17px;border:1px solid #d5dbe3;border-radius:8px;margin:8px 0}}
+section.box button{{width:100%;padding:13px;min-height:64px;font-size:17px;font-weight:700;border:0;border-radius:8px;background:#1c2430;color:#fff;cursor:pointer}}
+footer{{color:#444444;font-size:12.5px;line-height:1.6;padding:8px 16px 28px;max-width:640px;margin:0 auto}}
+footer a{{color:#374151}}
+.citylinks{{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:4px 0 14px}}
+.citylinks a{{display:flex;align-items:center;justify-content:center;text-align:center;padding:14px 8px;min-height:64px;border-radius:16px;background:#fff;border:2px solid #0f766e;color:#0f766e;font-weight:700;text-decoration:none;font-size:16px}}
 </style></head><body>
 <header>{lang_toggle("/", lang)}
 <h1>🚻🅿️ {t['title']}</h1><p>{t['sub']}</p></header>
@@ -2299,9 +2303,9 @@ document.getElementById('locate').onclick=()=>{{
     pos={{lat:p.coords.latitude,lon:p.coords.longitude}};search();
   }},()=>{{out.innerHTML='<div class="note">{t['geo_fail']}</div>';}},{{timeout:10000}});
 }};
-async function search(){{
+async function search(radius){{radius=radius||1200;
   out.innerHTML='<div class="note">{t['searching']}</div>';
-  const r=await fetch(`/api/nearby?lat=${{pos.lat}}&lon=${{pos.lon}}&kind=${{kind}}&lang=${{LANG}}${{accessible?'&accessible=1':''}}`);
+  const r=await fetch(`/api/nearby?lat=${{pos.lat}}&lon=${{pos.lon}}&kind=${{kind}}&lang=${{LANG}}&radius=${{radius}}${{accessible?'&accessible=1':''}}`);
   const d=await r.json();let h='';
   if(d.note)h+=`<div class="note">${{d.note}}</div>`;
   for(const c of d.results){{
@@ -2318,6 +2322,10 @@ async function search(){{
       h+=`<div class="meta vac">🅿️ ${{LANG==='zh'?'最近有空位':LANG==='th'?'ที่จอดว่างใกล้ที่สุด':LANG==='id'?'Terdekat dengan tempat kosong langsung':LANG==='vi'?'Gần nhất còn chỗ trực tiếp':LANG==='fil'?'Pinakamalapit na may live na bakante':'Nearest with live vacancy'}}：${{c.live_parking_name}}${{c.live_parking_local_name?' ('+c.live_parking_local_name+')':''}}（{t['from_toilet']} ${{c.live_parking_distance_m}} {t['away']}）・${{c.live_parking_vacancy_text}}</div>`;
     h+=`<div class="row"><a class="nav" href="${{c.maps_url}}" target="_blank" rel="noopener">{t['nav']}</a>
     <button class="report" onclick="report(this,'${{c.id}}','${{kind}}')">{t['report']}</button></div></div>`;
+  }}
+  if(!d.results.length&&radius<3000){{
+    const lbl={{zh:'🔍 擴大範圍再找（3 公里）',th:'🔍 ขยายพื้นที่ค้นหา (3 กม.)',id:'🔍 Perluas area pencarian (3 km)',vi:'🔍 Mở rộng phạm vi tìm (3 km)',fil:'🔍 Palawakin ang sakop (3 km)'}}[LANG]||'🔍 Widen search area (3 km)';
+    h+=`<button id="expandBtn" onclick="search(3000)">${{lbl}}</button>`;
   }}
   out.innerHTML=h;
 }}
@@ -3259,20 +3267,23 @@ def render_city(city, lang="zh"):
 {seo_head(path, lang, t['title'], t['desc'], keywords=city_keywords)}
 <style>
 *{{box-sizing:border-box}}body{{margin:0;font-family:-apple-system,'PingFang TC','Microsoft JhengHei',sans-serif;background:#f6f7f9;color:#1c2430}}
+button,.cta,.citylinks a,.nav,.press{{transition:transform .12s ease,box-shadow .12s ease}}
+button:active,.cta:active,.citylinks a:active,.nav:active,.press:active{{transform:scale(.98);box-shadow:none}}
+button:disabled{{background:#e5e7eb;color:#374151;cursor:default;transform:none}}
 header{{background:#0f766e;color:#fff;padding:18px 16px 14px}}
 header h1{{margin:0;font-size:26px;line-height:1.35}}
 .lang{{float:right;color:#fff;border:1px solid #ffffff88;border-radius:999px;padding:4px 12px;font-size:14px}}
 .lang a{{color:#fff;text-decoration:none}}
 main{{max-width:640px;margin:0 auto;padding:16px;line-height:1.75;font-size:17px}}
-.cta{{display:block;text-align:center;margin:16px 0 8px;padding:16px;font-size:19px;font-weight:700;border-radius:16px;background:#0f766e;color:#fff;text-decoration:none}}
+.cta{{display:flex;align-items:center;justify-content:center;text-align:center;margin:16px 0 8px;padding:16px;min-height:64px;font-size:19px;font-weight:700;border-radius:16px;background:#0f766e;color:#fff;text-decoration:none}}
 .demo{{display:block;text-align:center;padding:10px;color:#0f766e;font-weight:700}}
 section.box{{background:#fff;border-radius:16px;padding:16px;margin:18px 0}}
-section.box input{{width:100%;padding:13px;font-size:17px;border:1px solid #d5dbe3;border-radius:12px;margin:8px 0}}
-section.box button{{width:100%;padding:13px;font-size:17px;font-weight:700;border:0;border-radius:12px;background:#1c2430;color:#fff;cursor:pointer}}
+section.box input{{width:100%;padding:13px;min-height:64px;font-size:17px;border:1px solid #d5dbe3;border-radius:8px;margin:8px 0}}
+section.box button{{width:100%;padding:13px;min-height:64px;font-size:17px;font-weight:700;border:0;border-radius:8px;background:#1c2430;color:#fff;cursor:pointer}}
 .meta{{color:#52606d;font-size:15px}}
 ul{{padding-left:20px}}li{{margin:8px 0}}
-footer{{color:#7a8794;font-size:12.5px;line-height:1.6;padding:8px 16px 28px;max-width:640px;margin:0 auto}}
-footer a{{color:#52606d}}
+footer{{color:#444444;font-size:12.5px;line-height:1.6;padding:8px 16px 28px;max-width:640px;margin:0 auto}}
+footer a{{color:#374151}}
 </style></head><body>
 <header>{lang_toggle(path, lang)}
 <h1>{t['h1']}</h1></header>
@@ -3362,7 +3373,10 @@ PUBLISHED_DISTRICTS = ["yau-tsim-mong", "central-western", "wan-chai",
                        "wong-tai-sin", "kwun-tong", "kwai-tsing",
                        # 第三批（2027-01-01）：香港荃灣/屯門/北區/大埔/西貢/離島（18區完成）
                        "tsuen-wan", "tuen-mun", "north",
-                       "tai-po", "sai-kung", "islands"]
+                       "tai-po", "sai-kung", "islands",
+                       # 第四批（2027-01-02）：澳門花地瑪/聖安多尼/望德/風順/聖方濟各/路氹城（堂區完成）
+                       "fatima", "santo-antonio", "sao-lazaro",
+                       "sao-lourenco", "sao-francisco-xavier", "cotai"]
 
 
 def district_path(slug):
@@ -3429,17 +3443,20 @@ def render_district(slug, lang="zh"):
 {seo_head(path, lang, title, desc, keywords=kw)}
 <style>
 *{{box-sizing:border-box}}body{{margin:0;font-family:-apple-system,'PingFang TC','Microsoft JhengHei',sans-serif;background:#f6f7f9;color:#1c2430}}
+button,.cta,.citylinks a,.nav,.press{{transition:transform .12s ease,box-shadow .12s ease}}
+button:active,.cta:active,.citylinks a:active,.nav:active,.press:active{{transform:scale(.98);box-shadow:none}}
+button:disabled{{background:#e5e7eb;color:#374151;cursor:default;transform:none}}
 header{{background:#0f766e;color:#fff;padding:18px 16px 14px}}
 header h1{{margin:0;font-size:26px;line-height:1.35}}
 .lang{{float:right;color:#fff;border:1px solid #ffffff88;border-radius:999px;padding:4px 12px;font-size:14px}}
 .lang a{{color:#fff;text-decoration:none}}
 main{{max-width:640px;margin:0 auto;padding:16px;line-height:1.75;font-size:17px}}
-.cta{{display:block;text-align:center;margin:10px 0;padding:15px;font-size:19px;font-weight:700;border-radius:16px;background:#0f766e;color:#fff;text-decoration:none}}
+.cta{{display:flex;align-items:center;justify-content:center;text-align:center;margin:10px 0;padding:15px;min-height:64px;font-size:19px;font-weight:700;border-radius:16px;background:#0f766e;color:#fff;text-decoration:none}}
 .cta.alt{{background:#fff;color:#0f766e;border:2px solid #0f766e}}
 section.box{{background:#fff;border-radius:16px;padding:16px;margin:18px 0}}
 ul{{padding-left:20px}}li{{margin:8px 0}}
-footer{{color:#7a8794;font-size:12.5px;line-height:1.6;padding:8px 16px 28px;max-width:640px;margin:0 auto}}
-footer a{{color:#52606d}}
+footer{{color:#444444;font-size:12.5px;line-height:1.6;padding:8px 16px 28px;max-width:640px;margin:0 auto}}
+footer a{{color:#374151}}
 </style></head><body>
 <header>{lang_toggle(path, lang)}
 <h1>{h1}</h1></header>
@@ -3452,8 +3469,8 @@ footer a{{color:#52606d}}
 <p>{'每張結果卡都有紅色「報告錯誤」鍵，如發現資料與現場不符，按一下報告，我們查證後會修正。' if zh else 'Every result card has a red report button — tap it if something on site does not match, and we will check and fix it.'}</p>
 {share_button(lang)}
 <section class="box"><strong>✉️ {'新城市開通，第一時間通知你' if zh else 'Get notified when new cities launch'}</strong>
-<input id="email" type="email" placeholder="{'你的電郵地址' if zh else 'Your email'}" autocomplete="email" style="width:100%;padding:13px;font-size:17px;border:1px solid #d5dbe3;border-radius:12px;margin:8px 0;box-sizing:border-box">
-<button id="emailBtn" style="width:100%;padding:13px;font-size:17px;font-weight:700;border:0;border-radius:12px;background:#1c2430;color:#fff;cursor:pointer">{'通知我' if zh else 'Notify me'}</button><div id="emailMsg" style="color:#52606d;font-size:15px"></div></section>
+<input id="email" type="email" placeholder="{'你的電郵地址' if zh else 'Your email'}" autocomplete="email" style="width:100%;padding:13px;font-size:17px;border:1px solid #d5dbe3;border-radius:8px;margin:8px 0;min-height:64px;box-sizing:border-box">
+<button id="emailBtn" style="width:100%;padding:13px;min-height:64px;font-size:17px;font-weight:700;border:0;border-radius:8px;background:#1c2430;color:#fff;cursor:pointer">{'通知我' if zh else 'Notify me'}</button><div id="emailMsg" style="color:#52606d;font-size:15px"></div></section>
 <section class="box"><strong>📣 {'廣告 / 合作' if zh else 'Advertise / Partner'}</strong>
 <p>{'停車場、商場、油站商戶洽談置頂合作，電郵至' if zh else 'Car parks, malls and petrol stations: email'}
 <a href="mailto:airi@amrie.tw">airi@amrie.tw</a>{'即可。' if zh else ' to discuss sponsored placement.'}</p></section>
@@ -3512,6 +3529,9 @@ charge, or find a pharmacy right now. Just email
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {seo_head("/advertise", lang, seo_title, seo_desc)}
 <style>body{{margin:0;font-family:-apple-system,'PingFang TC','Microsoft JhengHei',sans-serif;background:#f6f7f9;color:#1c2430}}
+button,.press{{transition:transform .12s ease,box-shadow .12s ease}}
+button:active,.press:active{{transform:scale(.98);box-shadow:none}}
+button:disabled{{background:#e5e7eb;color:#374151;cursor:default;transform:none}}
 main{{max-width:640px;margin:0 auto;padding:20px 16px;line-height:1.7}}
 a{{color:#0f766e}}h1{{font-size:26px}}</style></head>
 <body><main>{body}
@@ -3519,7 +3539,7 @@ a{{color:#0f766e}}h1{{font-size:26px}}</style></head>
 <a href="/hong-kong?lang={lang}">{'香港專頁' if zh else 'Hong Kong page'}</a> ·
 <a href="/macau?lang={lang}">{'澳門專頁' if zh else 'Macau page'}</a> ·
 <a href="/advertise?lang={'en' if zh else 'zh'}">{'English' if zh else '繁體中文'}</a></p>
-<footer style="color:#7a8794;font-size:12.5px">停靠站 PitStop by AMRIE — Park &amp; Pee is a PitStop by AMRIE tool.</footer>
+<footer style="color:#444444;font-size:12.5px">停靠站 PitStop by AMRIE — Park &amp; Pee is a PitStop by AMRIE tool.</footer>
 </main></body></html>"""
 
 
